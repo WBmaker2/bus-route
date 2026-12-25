@@ -1,13 +1,16 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bus,
   CheckCircle2,
+  ClipboardCheck,
   Download,
   FileText,
   KeyRound,
   LayoutGrid,
   MapPin,
+  Plus,
+  QrCode,
   RefreshCw,
   Save,
   ShieldCheck,
@@ -16,29 +19,77 @@ import {
   Sunset,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { ROUTE_PRESETS } from './data/samplePresets';
 import { useBusRoutePlanner } from './hooks/useBusRoutePlanner';
+import {
+  parseSharedRouteFromHash,
+  type AnonymousSharedRoutePayload,
+} from './services/share/anonymousRouteShare';
 import { RouteSetupPanel } from './components/RouteSetupPanel';
 import { LocalRiderModal } from './components/LocalRiderModal';
 import { BulkStopImportModal } from './components/BulkStopImportModal';
+import { ParentQrShareModal } from './components/ParentQrShareModal';
+import { ParentReadOnlyView } from './components/ParentReadOnlyView';
+import { SeatMapModal } from './components/SeatMapModal';
 import { BusAllocationBoardTab } from './components/tabs/BusAllocationBoardTab';
 import { StopVerificationTab } from './components/tabs/StopVerificationTab';
 import { NoticeAndChecklistTab } from './components/tabs/NoticeAndChecklistTab';
-import type { RouteSessionKey } from './types/busRoute';
+import { FieldAttendanceTab } from './components/tabs/FieldAttendanceTab';
+import type { ScheduleDirection } from './types/busRoute';
 
-type ActiveTab = 'board' | 'maps' | 'notice';
+type ActiveTab = 'board' | 'maps' | 'notice' | 'attendance';
 
 export default function App() {
+  const [sharedViewPayload, setSharedViewPayload] =
+    useState<AnonymousSharedRoutePayload | null>(() =>
+      typeof window !== 'undefined' ? parseSharedRouteFromHash(window.location.hash) : null
+    );
+
+  useEffect(() => {
+    const onHashChange = () => {
+      setSharedViewPayload(parseSharedRouteFromHash(window.location.hash));
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  if (sharedViewPayload) {
+    return (
+      <ParentReadOnlyView
+        payload={sharedViewPayload}
+        onExitReadOnly={() => {
+          window.history.replaceState(null, '', window.location.pathname + window.location.search);
+          setSharedViewPayload(null);
+        }}
+      />
+    );
+  }
+
+  return <BusRouteWorkspace />;
+}
+
+function BusRouteWorkspace() {
   const planner = useBusRoutePlanner();
   const [activeTab, setActiveTab] = useState<ActiveTab>('board');
   const [isRiderModalOpen, setIsRiderModalOpen] = useState(false);
   const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
+  const [isQrModalOpen, setIsQrModalOpen] = useState(false);
+  const [isSeatMapOpen, setIsSeatMapOpen] = useState(false);
   const [showApiKeyInput, setShowApiKeyInput] = useState(false);
   const [showPresetTools, setShowPresetTools] = useState(false);
+  const [showAddSessionBar, setShowAddSessionBar] = useState(false);
+
   const [newPresetName, setNewPresetName] = useState('');
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const backupFileRef = useRef<HTMLInputElement>(null);
+
+  // 커스텀 차수 추가 폼 상태
+  const [customSessionLabel, setCustomSessionLabel] = useState('방과후 셔틀');
+  const [customSessionDays, setCustomSessionDays] = useState('월·수·금');
+  const [customSessionDir, setCustomSessionDir] = useState<ScheduleDirection>('from_school');
+  const [customSessionTime, setCustomSessionTime] = useState('16:10');
 
   const isRunningPipeline =
     planner.progress.stage1 === 'running' || planner.progress.stage2 === 'running';
@@ -48,6 +99,19 @@ export default function App() {
     const targetName = newPresetName.trim() || `${planner.config.schoolName} 노선`;
     await planner.saveCurrentAsUserPreset(targetName);
     setNewPresetName('');
+  };
+
+  const handleCreateCustomSession = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customSessionLabel.trim()) return;
+    planner.addCustomSession({
+      label: customSessionLabel.trim(),
+      daysLabel: customSessionDays.trim() || '월·수·금',
+      direction: customSessionDir,
+      anchorTime: customSessionTime,
+      cloneFromActive: true,
+    });
+    setShowAddSessionBar(false);
   };
 
   const handleExportJsonBackup = async (includeRiders: boolean) => {
@@ -63,7 +127,7 @@ export default function App() {
     );
     setBackupNotice(
       includeRiders
-        ? '전체 노선 + 로컬 실명 명단 JSON 백업을 다운로드했습니다.'
+        ? '전체 차수 + 로컬 실명 명단 JSON 백업을 다운로드했습니다.'
         : '익명 노선 설정 JSON 백업을 다운로드했습니다.'
     );
   };
@@ -84,32 +148,6 @@ export default function App() {
     }
   };
 
-  const sessionTabs: Array<{
-    key: RouteSessionKey;
-    label: string;
-    timePrefix: string;
-    icon: React.ReactNode;
-  }> = [
-    {
-      key: 'commute',
-      label: planner.sessions.commute.label,
-      timePrefix: '도착',
-      icon: <Sunrise className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />,
-    },
-    {
-      key: 'dismissal1',
-      label: planner.sessions.dismissal1.label,
-      timePrefix: '출발',
-      icon: <Sunset className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />,
-    },
-    {
-      key: 'dismissal2',
-      label: planner.sessions.dismissal2.label,
-      timePrefix: '출발',
-      icon: <Sunset className="h-3.5 w-3.5 text-indigo-300" aria-hidden="true" />,
-    },
-  ];
-
   return (
     <div className="min-h-screen bg-[#f4f6f9] text-slate-900">
       {/* Top App Bar */}
@@ -125,23 +163,23 @@ export default function App() {
                 <h1 className="text-base font-extrabold tracking-tight">BusRoute</h1>
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300 ring-1 ring-emerald-500/40">
                   <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-                  Zero-PII BYOK
+                  Zero-PII PWA
                 </span>
               </div>
               <p className="text-[11px] text-slate-300">
-                등·하교 통학버스·체험학습 정류장별 시간표 &amp; 실정원 균형 배차 플래너
+                등·하교 통학버스·체험학습 정류장별 시간표 · 좌석배치 · 현장 출석 체크
               </p>
             </div>
           </div>
 
           {/* Controls */}
           <div className="flex flex-wrap items-center gap-2">
-            {/* Preset Selector (Built-in + User Saved) */}
+            {/* Preset Selector */}
             <select
               aria-label="샘플 및 내 학교 노선 프리셋 선택"
               value={planner.selectedPresetId}
               onChange={(e) => planner.applyPreset(e.target.value)}
-              className="max-w-[260px] rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-100 focus:border-amber-400 focus:outline-none"
+              className="max-w-[240px] rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-100 focus:border-amber-400 focus:outline-none"
             >
               <optgroup label="기본 샘플 프리셋">
                 {ROUTE_PRESETS.map((preset) => (
@@ -160,6 +198,16 @@ export default function App() {
                 </optgroup>
               )}
             </select>
+
+            {/* Quick QR Share */}
+            <button
+              type="button"
+              onClick={() => setIsQrModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
+            >
+              <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>QR 공유</span>
+            </button>
 
             {/* Preset Save / JSON Backup Toggle */}
             <button
@@ -205,7 +253,7 @@ export default function App() {
           </div>
         </div>
 
-        {/* 등교 / 하교 1차 / 하교 2차 독립 노선 세션 바 */}
+        {/* 등교 / 하교 1차 / 하교 2차 / 커스텀 차수 독립 노선 바 */}
         <div className="border-t border-slate-800 bg-slate-950/60">
           <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-6">
             <div
@@ -213,46 +261,127 @@ export default function App() {
               aria-label="등교 및 하교 차수 독립 노선 선택"
               className="flex flex-wrap items-center gap-1.5"
             >
-              {sessionTabs.map((item) => {
-                const sess = planner.sessions[item.key];
-                const isSelected = planner.activeSessionKey === item.key;
+              {planner.orderedSessions.map((sess) => {
+                const isSelected = planner.activeSessionKey === sess.key;
                 const riderTotal = sess.stops.reduce((s, st) => s + st.riderCount, 0);
+                const isCustom = sess.key.startsWith('custom-');
                 return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    role="tab"
-                    aria-selected={isSelected}
-                    data-testid={`session-tab-${item.key}`}
-                    onClick={() => planner.switchSession(item.key)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
-                      isSelected
-                        ? 'bg-white text-slate-950 shadow-xs'
-                        : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800 hover:text-white'
-                    }`}
-                  >
-                    {item.icon}
-                    <span>{item.label}</span>
-                    <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] tabular-nums ${
+                  <div key={sess.key} className="inline-flex items-center">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={isSelected}
+                      data-testid={`session-tab-${sess.key}`}
+                      onClick={() => planner.switchSession(sess.key)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold transition ${
+                        isCustom ? 'rounded-l-lg' : 'rounded-lg'
+                      } ${
                         isSelected
-                          ? 'bg-slate-200 text-slate-800'
-                          : 'bg-slate-900/80 text-slate-400'
+                          ? 'bg-white text-slate-950 shadow-xs'
+                          : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800 hover:text-white'
                       }`}
                     >
-                      {item.timePrefix} {sess.anchorTime} · {riderTotal}명
-                    </span>
-                  </button>
+                      {sess.direction === 'to_school' ? (
+                        <Sunrise className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                      ) : (
+                        <Sunset className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
+                      )}
+                      <span>{sess.label}</span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] tabular-nums ${
+                          isSelected
+                            ? 'bg-slate-200 text-slate-800'
+                            : 'bg-slate-900/80 text-slate-400'
+                        }`}
+                      >
+                        {sess.daysLabel} · {sess.direction === 'to_school' ? '도착' : '출발'}{' '}
+                        {sess.anchorTime} · {riderTotal}명
+                      </span>
+                    </button>
+                    {isCustom && (
+                      <button
+                        type="button"
+                        onClick={() => planner.removeCustomSession(sess.key)}
+                        aria-label={`${sess.label} 차수 삭제`}
+                        className="rounded-r-lg border-l border-slate-700 bg-slate-800 px-1.5 py-1.5 text-slate-400 hover:bg-rose-600 hover:text-white"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
                 );
               })}
+
+              <button
+                type="button"
+                onClick={() => setShowAddSessionBar((v) => !v)}
+                data-testid="open-add-session-btn"
+                className="inline-flex items-center gap-1 rounded-lg border border-dashed border-slate-600 px-2.5 py-1.5 text-xs font-semibold text-slate-300 hover:border-amber-400 hover:text-amber-300"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>차수 추가 (월수금/화목)</span>
+              </button>
             </div>
-            <span className="text-[11px] text-slate-400">
-              각 차수(등교·하교 1차·하교 2차)는 정류장·인원·시간표를 독립적으로 관리합니다
-            </span>
           </div>
         </div>
 
-        {/* Collapsible Preset Save & JSON Backup Bar */}
+        {/* 커스텀 차수 추가 폼 바 */}
+        {showAddSessionBar && (
+          <div className="border-t border-slate-800 bg-slate-950 px-4 py-3 sm:px-6">
+            <form
+              onSubmit={handleCreateCustomSession}
+              className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-2 text-xs"
+            >
+              <span className="font-bold text-amber-300">새 운행 차수 추가:</span>
+              <input
+                type="text"
+                value={customSessionLabel}
+                onChange={(e) => setCustomSessionLabel(e.target.value)}
+                placeholder="차수명 (예: 방과후 월수금)"
+                required
+                data-testid="custom-session-label-input"
+                className="w-40 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white"
+              />
+              <input
+                type="text"
+                value={customSessionDays}
+                onChange={(e) => setCustomSessionDays(e.target.value)}
+                placeholder="요일 (예: 월·수·금)"
+                className="w-28 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white"
+              />
+              <select
+                value={customSessionDir}
+                onChange={(e) => setCustomSessionDir(e.target.value as ScheduleDirection)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white"
+              >
+                <option value="from_school">하교 (학교 출발 정방향)</option>
+                <option value="to_school">등교 (학교 도착 역산)</option>
+              </select>
+              <input
+                type="time"
+                value={customSessionTime}
+                onChange={(e) => setCustomSessionTime(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 tabular-nums text-white"
+              />
+              <button
+                type="submit"
+                data-testid="confirm-add-session-btn"
+                className="rounded-lg bg-amber-400 px-3 py-1.5 font-bold text-slate-950 hover:bg-amber-300"
+              >
+                차수 생성
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAddSessionBar(false)}
+                className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-slate-300 hover:bg-slate-800"
+              >
+                취소
+              </button>
+            </form>
+          </div>
+        )}
+
+        {/* Preset Save & JSON Backup Bar */}
         {showPresetTools && (
           <div className="border-t border-slate-800 bg-slate-950/95 px-4 py-3 sm:px-6">
             <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 text-xs">
@@ -324,7 +453,7 @@ export default function App() {
           </div>
         )}
 
-        {/* Collapsible API Key Bar + Key Connection Test */}
+        {/* API Key Bar + Key Connection Test */}
         {showApiKeyInput && (
           <div className="border-t border-slate-800 bg-slate-950/90 px-4 py-3 sm:px-6">
             <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 text-xs">
@@ -346,9 +475,7 @@ export default function App() {
                   onClick={planner.runApiKeyTest}
                   className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-1.5 font-semibold text-slate-100 hover:bg-slate-700 disabled:opacity-50"
                 >
-                  {planner.apiKeyTestResult.status === 'testing'
-                    ? '테스트 중...'
-                    : '연결 테스트'}
+                  {planner.apiKeyTestResult.status === 'testing' ? '테스트 중...' : '연결 테스트'}
                 </button>
                 {planner.apiKeyTestResult.message && (
                   <span
@@ -372,7 +499,6 @@ export default function App() {
 
       {/* Main Content */}
       <main className="mx-auto max-w-[1600px] px-4 py-5 sm:px-6">
-        {/* Pipeline Status / Error Banner */}
         {(planner.progress.message || planner.progress.error) && (
           <div
             className={`no-print mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs ${
@@ -392,7 +518,6 @@ export default function App() {
           </div>
         )}
 
-        {/* 2-Column Workspace Layout (Left ~35% / Right ~65%) */}
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
           {/* Left Panel */}
           <div className="lg:col-span-4">
@@ -402,6 +527,7 @@ export default function App() {
               stops={planner.stops}
               totalLocalRidersCount={planner.totalLocalRidersCount}
               onUpdateConfig={planner.updateConfig}
+              onSetWeatherAlert={planner.setWeatherAlert}
               onUpdateVehicleSpec={planner.updateVehicleSpec}
               onCloneCommuteToSession={planner.cloneCommuteToCurrentSession}
               onAddStop={planner.addStop}
@@ -414,11 +540,9 @@ export default function App() {
 
           {/* Right Workspace */}
           <div className="space-y-4 lg:col-span-8">
-            {/* Summary Strip & Candidate Switcher */}
             {planner.activePlan && (
               <section className="no-print rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  {/* KPI badges */}
                   <div className="flex flex-wrap items-center gap-2.5 text-xs">
                     <div className="rounded-xl bg-slate-100 px-3 py-1.5">
                       <span className="text-slate-500">
@@ -451,7 +575,6 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* Candidate Plan Selector + Local Rebalance */}
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="flex rounded-xl border border-slate-200 bg-slate-100 p-0.5">
                       {planner.candidatePlans.map((cand, idx) => (
@@ -473,7 +596,6 @@ export default function App() {
                       type="button"
                       onClick={planner.rebalanceLocally}
                       className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                      title="현재 차수의 정류장과 차량 정원 기준으로 즉시 균형 배차를 재계산합니다"
                     >
                       <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>로컬 재균형</span>
@@ -487,7 +609,7 @@ export default function App() {
               </section>
             )}
 
-            {/* 3-Tab Navigation */}
+            {/* 4-Tab Navigation */}
             <div
               role="tablist"
               aria-label="통학 배차 워크스페이스 탭"
@@ -498,25 +620,31 @@ export default function App() {
                 active={activeTab === 'board'}
                 onClick={() => setActiveTab('board')}
                 icon={<LayoutGrid className="h-4 w-4" aria-hidden="true" />}
-                label="호차별 노선·시간표 드래그 보드"
+                label="호차별 배차 보드"
               />
               <TabButton
                 id="tab-maps"
                 active={activeTab === 'maps'}
                 onClick={() => setActiveTab('maps')}
                 icon={<MapPin className="h-4 w-4" aria-hidden="true" />}
-                label="정류장 검증 & Google Maps 출처"
+                label="정류장 검증 & Maps"
               />
               <TabButton
                 id="tab-notice"
                 active={activeTab === 'notice'}
                 onClick={() => setActiveTab('notice')}
                 icon={<FileText className="h-4 w-4" aria-hidden="true" />}
-                label="학부모 안내문 & 동승자 체크리스트 (.hwpx)"
+                label="안내문·공문서 (.hwpx)"
+              />
+              <TabButton
+                id="tab-attendance"
+                active={activeTab === 'attendance'}
+                onClick={() => setActiveTab('attendance')}
+                icon={<ClipboardCheck className="h-4 w-4" aria-hidden="true" />}
+                label="현장 출석 체크 (PWA)"
               />
             </div>
 
-            {/* Active Tab Panel */}
             {planner.activePlan && (
               <div role="tabpanel" aria-labelledby={`tab-${activeTab}`}>
                 {activeTab === 'board' && (
@@ -528,12 +656,15 @@ export default function App() {
                     plan={planner.activePlan}
                     citations={planner.activeCitations}
                     mapsFromCache={planner.mapsFromCache}
+                    siblingSplitWarnings={planner.siblingSplitWarnings}
                     canUndo={planner.canUndo}
                     canRedo={planner.canRedo}
                     onUndo={planner.undo}
                     onRedo={planner.redo}
                     onSelectPlan={planner.setActivePlanIndex}
                     onMoveStop={planner.moveStop}
+                    onOpenSeatMap={() => setIsSeatMapOpen(true)}
+                    onOpenQrShare={() => setIsQrModalOpen(true)}
                   />
                 )}
 
@@ -557,7 +688,8 @@ export default function App() {
                 {activeTab === 'notice' && (
                   <NoticeAndChecklistTab
                     config={planner.config}
-                    sessionLabel={planner.activeSession.label}
+                    session={planner.activeSession}
+                    allSessions={planner.orderedSessions}
                     plan={planner.activePlan}
                     notice={planner.notice}
                     localRiderMap={planner.localRiderMap}
@@ -566,6 +698,17 @@ export default function App() {
                     onRunStage3={planner.executeStage3Notice}
                     onUpdateNoticeField={planner.updateNoticeField}
                     onOpenLocalRiderModal={() => setIsRiderModalOpen(true)}
+                    onOpenSeatMap={() => setIsSeatMapOpen(true)}
+                    onOpenQrShare={() => setIsQrModalOpen(true)}
+                  />
+                )}
+
+                {activeTab === 'attendance' && (
+                  <FieldAttendanceTab
+                    config={planner.config}
+                    session={planner.activeSession}
+                    plan={planner.activePlan}
+                    localRiderMap={planner.localRiderMap}
                   />
                 )}
               </div>
@@ -574,7 +717,7 @@ export default function App() {
         </div>
       </main>
 
-      {/* Local Rider Zero-PII Modal */}
+      {/* Modals */}
       <LocalRiderModal
         isOpen={isRiderModalOpen}
         onClose={() => setIsRiderModalOpen(false)}
@@ -585,13 +728,36 @@ export default function App() {
         onClearAll={planner.clearAllLocalRiders}
       />
 
-      {/* Bulk Excel/CSV Paste Modal */}
       <BulkStopImportModal
         isOpen={isBulkImportOpen}
         sessionLabel={planner.activeSession.label}
         onClose={() => setIsBulkImportOpen(false)}
         onImport={planner.bulkImportStops}
       />
+
+      {planner.activePlan && (
+        <>
+          <ParentQrShareModal
+            isOpen={isQrModalOpen}
+            onClose={() => setIsQrModalOpen(false)}
+            config={planner.config}
+            session={planner.activeSession}
+            plan={planner.activePlan}
+            notice={planner.notice}
+            citations={planner.activeCitations}
+          />
+          <SeatMapModal
+            isOpen={isSeatMapOpen}
+            onClose={() => setIsSeatMapOpen(false)}
+            config={planner.config}
+            sessionLabel={planner.activeSession.label}
+            plan={planner.activePlan}
+            localRiderMap={planner.localRiderMap}
+            notice={planner.notice}
+            citations={planner.activeCitations}
+          />
+        </>
+      )}
     </div>
   );
 }
@@ -616,7 +782,7 @@ function TabButton({
       role="tab"
       aria-selected={active}
       onClick={onClick}
-      className={`flex flex-1 items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-xs font-bold transition ${
+      className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 py-2.5 text-xs font-bold transition ${
         active
           ? 'bg-slate-900 text-white shadow-xs'
           : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'

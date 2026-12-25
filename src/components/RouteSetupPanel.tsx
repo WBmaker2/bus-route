@@ -24,6 +24,7 @@ import type {
   OperationMode,
   RouteSessionState,
   StopInput,
+  WeatherAlertMode,
 } from '../types/busRoute';
 
 interface RouteSetupPanelProps {
@@ -32,6 +33,7 @@ interface RouteSetupPanelProps {
   stops: StopInput[];
   totalLocalRidersCount: number;
   onUpdateConfig: (patch: Partial<BusConfig>) => void;
+  onSetWeatherAlert: (mode: WeatherAlertMode) => void;
   onUpdateVehicleSpec: (busNumber: number, patch: Partial<BusVehicleSpec>) => void;
   onCloneCommuteToSession: () => void;
   onAddStop: (stop: Omit<StopInput, 'id'>) => void;
@@ -53,6 +55,7 @@ export function RouteSetupPanel({
   stops,
   totalLocalRidersCount,
   onUpdateConfig,
+  onSetWeatherAlert,
   onUpdateVehicleSpec,
   onCloneCommuteToSession,
   onAddStop,
@@ -336,6 +339,30 @@ export function RouteSetupPanel({
                       }
                       className="rounded border border-slate-200 px-1.5 py-1 text-[11px]"
                     />
+                    <select
+                      aria-label={`${v.busNumber}호차 회전 구분`}
+                      value={v.tripRound ?? 1}
+                      onChange={(e) =>
+                        onUpdateVehicleSpec(v.busNumber, {
+                          tripRound: Number(e.target.value) as 1 | 2,
+                        })
+                      }
+                      className="rounded border border-slate-200 bg-slate-50 px-1.5 py-1 text-[11px] font-semibold text-slate-700"
+                    >
+                      <option value={1}>1회전 운행</option>
+                      <option value={2}>2회전(다회전)</option>
+                    </select>
+                    <input
+                      type="date"
+                      title="안전교육 이수일 (법정 점검표용)"
+                      value={v.safetyEducationDate ?? ''}
+                      onChange={(e) =>
+                        onUpdateVehicleSpec(v.busNumber, {
+                          safetyEducationDate: e.target.value,
+                        })
+                      }
+                      className="col-span-2 rounded border border-slate-200 px-1.5 py-1 text-[11px] text-slate-600"
+                    />
                   </div>
                 </div>
               ))}
@@ -424,6 +451,34 @@ export function RouteSetupPanel({
             <span>1.0x 원활</span>
             <span>1.2x 보통 혼잡</span>
             <span>1.5x 우천·정체</span>
+          </div>
+          {/* 기상특보 1클릭 비상 시나리오 토글 */}
+          <div className="mt-2.5 flex items-center gap-1 border-t border-blue-200/70 pt-2">
+            {(
+              [
+                { id: 'normal', label: '☀ 정상' },
+                { id: 'rain', label: '🌧 우천 (1.2x)' },
+                { id: 'heavy_snow', label: '❄ 폭설·결빙 (1.4x)' },
+              ] as Array<{ id: WeatherAlertMode; label: string }>
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                data-testid={`weather-btn-${opt.id}`}
+                onClick={() => onSetWeatherAlert(opt.id)}
+                className={`flex-1 rounded-lg px-1.5 py-1 text-[10px] font-bold transition ${
+                  (config.weatherAlert ?? 'normal') === opt.id
+                    ? opt.id === 'heavy_snow'
+                      ? 'bg-rose-600 text-white'
+                      : opt.id === 'rain'
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-slate-900 text-white'
+                    : 'bg-white text-slate-600 hover:bg-blue-100'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
         </div>
 

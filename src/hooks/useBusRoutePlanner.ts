@@ -33,6 +33,7 @@ import {
   recalculatePlan,
   resolveBusVehicles,
 } from '../services/verifier/routeVerifier';
+import { checkSiblingSplits } from '../services/verifier/seatAllocator';
 import type {
   BusConfig,
   BusVehicleSpec,
@@ -45,11 +46,12 @@ import type {
   RouteSessionKey,
   RouteSessionState,
   SavedRoutePreset,
+  ScheduleDirection,
   StopInput,
+  WeatherAlertMode,
 } from '../types/busRoute';
 
 const INITIAL_PRESET = ROUTE_PRESETS[0];
-const SESSION_KEYS: RouteSessionKey[] = ['commute', 'dismissal1', 'dismissal2'];
 const MAX_HISTORY = 30;
 
 function hydrateSessionState(
@@ -68,6 +70,7 @@ function hydrateSessionState(
   );
   return {
     ...draft,
+    daysLabel: draft.daysLabel || '월~금',
     candidatePlans,
     activePlanIndex: 0,
   };
@@ -77,47 +80,35 @@ function hydrateAllSessions(
   drafts: Record<RouteSessionKey, PersistedSessionDraft>,
   baseConfig: BusConfig
 ): Record<RouteSessionKey, RouteSessionState> {
-  return {
-    commute: hydrateSessionState(drafts.commute, baseConfig),
-    dismissal1: hydrateSessionState(drafts.dismissal1, baseConfig),
-    dismissal2: hydrateSessionState(drafts.dismissal2, baseConfig),
-  };
+  const out: Record<RouteSessionKey, RouteSessionState> = {};
+  for (const [k, d] of Object.entries(drafts)) {
+    out[k] = hydrateSessionState(d, baseConfig);
+  }
+  return out;
 }
 
 function serializeSessions(
   sessions: Record<RouteSessionKey, RouteSessionState>
 ): Record<RouteSessionKey, PersistedSessionDraft> {
-  return {
-    commute: {
-      key: 'commute',
-      label: sessions.commute.label,
-      direction: 'to_school',
-      anchorTime: sessions.commute.anchorTime,
-      stops: sessions.commute.stops,
-      legOverrides: sessions.commute.legOverrides,
-    },
-    dismissal1: {
-      key: 'dismissal1',
-      label: sessions.dismissal1.label,
-      direction: 'from_school',
-      anchorTime: sessions.dismissal1.anchorTime,
-      stops: sessions.dismissal1.stops,
-      legOverrides: sessions.dismissal1.legOverrides,
-    },
-    dismissal2: {
-      key: 'dismissal2',
-      label: sessions.dismissal2.label,
-      direction: 'from_school',
-      anchorTime: sessions.dismissal2.anchorTime,
-      stops: sessions.dismissal2.stops,
-      legOverrides: sessions.dismissal2.legOverrides,
-    },
-  };
+  const out: Record<RouteSessionKey, PersistedSessionDraft> = {};
+  for (const [k, s] of Object.entries(sessions)) {
+    out[k] = {
+      key: s.key,
+      label: s.label,
+      daysLabel: s.daysLabel || '월~금',
+      direction: s.direction,
+      anchorTime: s.anchorTime,
+      stops: s.stops,
+      legOverrides: s.legOverrides,
+    };
+  }
+  return out;
 }
 
 interface HistorySnapshot {
   config: BusConfig;
   sessions: Record<RouteSessionKey, RouteSessionState>;
+  sessionOrder: RouteSessionKey[];
   activeSessionKey: RouteSessionKey;
 }
 
@@ -128,15 +119,20 @@ export function useBusRoutePlanner() {
     const base = savedDraft?.config ?? INITIAL_PRESET.config;
     return {
       ...base,
+      weatherAlert: base.weatherAlert ?? 'normal',
       vehicles: resolveBusVehicles(base),
     };
   }, [savedDraft]);
 
-  const initialSessions = useMemo<Record<RouteSessionKey, RouteSessionState>>(() => {
+  const initialSessionBundle = useMemo(() => {
     const drafts =
       savedDraft?.sessions ??
       buildDefaultSessionsFromCommute(initialConfig, INITIAL_PRESET.stops);
-    return hydrateAllSessions(drafts, initialConfig);
+    const hydrated = hydrateAllSessions(drafts, initialConfig);
+    const order =
+      savedDraft?.sessionOrder?.filter((k) => Boolean(hydrated[k])) ??
+      Object.keys(hydrated);
+    return { hydrated, order };
   }, [savedDraft, initialConfig]);
 
   const [apiKey, setApiKeyState] = useState<string>(() => loadSavedApiKey());
@@ -149,9 +145,15 @@ export function useBusRoutePlanner() {
   const [userPresets, setUserPresets] = useState<SavedRoutePreset[]>([]);
 
   const [config, setConfig] = useState<BusConfig>(initialConfig);
-  const [activeSessionKey, setActiveSessionKey] = useState<RouteSessionKey>('commute');
-  const [sessions, setSessions] =
-    useState<Record<RouteSessionKey, RouteSessionState>>(initialSessions);
+  const [sessions, setSessions] = useState<Record<RouteSessionKey, RouteSessionState>>(
+    initialSessionBundle.hydrated
+  );
+  const [sessionOrder, setSessionOrder] = useState<RouteSessionKey[]>(
+    initialSessionBundle.order
+  );
+  const [activeSessionKey, setActiveSessionKey] = useState<RouteSessionKey>(
+    initialSessionBundle.order[0] ?? 'commute'
+  );
 
   // Undo / Redo 히스토리 스택
   const [pastHistory, setPastHistory] = useState<HistorySnapshot[]>([]);
@@ -168,9 +170,13 @@ export function useBusRoutePlanner() {
     INITIAL_PRESET.sampleLocalRiders
   );
 
-  const activeSession = sessions[activeSessionKey];
+  const activeSession = sessions[activeSessionKey] ?? sessions[sessionOrder[0]];
 
-  /** 현재 선택된 노선 세션(등교 / 하교 1차 / 하교 2차)에 맞춰 합성된 유효 BusConfig */
+  const orderedSessions = useMemo(
+    () => sessionOrder.map((k) => sessions[k]).filter(Boolean),
+    [sessionOrder, sessions]
+  );
+
   const effectiveConfig = useMemo<BusConfig>(
     () => ({
       ...config,
@@ -185,12 +191,13 @@ export function useBusRoutePlanner() {
     activeSession.candidatePlans[activeSession.activePlanIndex] ??
     activeSession.candidatePlans[0];
 
+  const siblingSplitWarnings = useMemo(
+    () => (activePlan ? checkSiblingSplits(activePlan, localRiderMap) : []),
+    [activePlan, localRiderMap]
+  );
+
   const [notice, setNotice] = useState<ParentNoticeAndManual>(() =>
-    buildDefaultParentNotice(
-      effectiveConfig,
-      activePlan,
-      activeSession.label
-    )
+    buildDefaultParentNotice(effectiveConfig, activePlan, activeSession.label)
   );
   const [isNoticeCustomEdited, setIsNoticeCustomEdited] = useState<boolean>(false);
 
@@ -199,17 +206,17 @@ export function useBusRoutePlanner() {
     stage2: 'idle',
     stage3: 'idle',
     message:
-      '등교·하교 1차·하교 2차 노선이 준비되었습니다. 정류장을 드래그하거나 AI 자동 배차를 실행해 보세요.',
+      '등교·하교 차수 및 커스텀 노선이 준비되었습니다. 드래그 배차, QR 공유, 현장 출석 체크, 통합 HWPX 출력을 이용해 보세요.',
   });
 
-  // Undo 스냅샷 기록 헬퍼
-  const stateRef = useRef({ config, sessions, activeSessionKey });
-  stateRef.current = { config, sessions, activeSessionKey };
+  const stateRef = useRef({ config, sessions, sessionOrder, activeSessionKey });
+  stateRef.current = { config, sessions, sessionOrder, activeSessionKey };
 
   const pushHistory = useCallback(() => {
     const snap: HistorySnapshot = {
       config: stateRef.current.config,
       sessions: stateRef.current.sessions,
+      sessionOrder: stateRef.current.sessionOrder,
       activeSessionKey: stateRef.current.activeSessionKey,
     };
     setPastHistory((prev) => [...prev.slice(-(MAX_HISTORY - 1)), snap]);
@@ -223,11 +230,13 @@ export function useBusRoutePlanner() {
       const currentSnap: HistorySnapshot = {
         config: stateRef.current.config,
         sessions: stateRef.current.sessions,
+        sessionOrder: stateRef.current.sessionOrder,
         activeSessionKey: stateRef.current.activeSessionKey,
       };
       setFutureHistory((f) => [currentSnap, ...f.slice(0, MAX_HISTORY - 1)]);
       setConfig(last.config);
       setSessions(last.sessions);
+      setSessionOrder(last.sessionOrder);
       setActiveSessionKey(last.activeSessionKey);
       return prev.slice(0, -1);
     });
@@ -240,17 +249,18 @@ export function useBusRoutePlanner() {
       const currentSnap: HistorySnapshot = {
         config: stateRef.current.config,
         sessions: stateRef.current.sessions,
+        sessionOrder: stateRef.current.sessionOrder,
         activeSessionKey: stateRef.current.activeSessionKey,
       };
       setPastHistory((p) => [...p.slice(-(MAX_HISTORY - 1)), currentSnap]);
       setConfig(next.config);
       setSessions(next.sessions);
+      setSessionOrder(next.sessionOrder);
       setActiveSessionKey(next.activeSessionKey);
       return prev.slice(1);
     });
   }, []);
 
-  // 키보드 단축키 Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -272,7 +282,6 @@ export function useBusRoutePlanner() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [undo, redo]);
 
-  // 초기 IndexedDB 로컬 명단, 사용자 프리셋, Maps 캐시 복원
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -298,24 +307,21 @@ export function useBusRoutePlanner() {
     return () => {
       cancelled = true;
     };
-    // 최초 마운트 시 1회 복원
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 작업 초안 자동 저장 (v2)
   useEffect(() => {
     saveWorkspaceDraftV2({
       config,
       sessions: serializeSessions(sessions),
+      sessionOrder,
     });
-  }, [config, sessions]);
+  }, [config, sessions, sessionOrder]);
 
-  // 공통 차량/혼잡 설정 변경 시 3개 세션 전체 재계산
   useEffect(() => {
     setSessions((prev) => {
-      const next = { ...prev };
-      for (const k of SESSION_KEYS) {
-        const sess = prev[k];
+      const next: Record<RouteSessionKey, RouteSessionState> = {};
+      for (const [k, sess] of Object.entries(prev)) {
         const sessConfig: BusConfig = {
           ...config,
           direction: sess.direction,
@@ -338,7 +344,6 @@ export function useBusRoutePlanner() {
     });
   }, [config]);
 
-  // 사용자가 안내문을 수동 편집하지 않았다면 현재 세션 배차안에 맞춰 자동 동기화
   useEffect(() => {
     if (!isNoticeCustomEdited && activePlan) {
       setNotice(buildDefaultParentNotice(effectiveConfig, activePlan, activeSession.label));
@@ -358,18 +363,16 @@ export function useBusRoutePlanner() {
     }
     setApiKeyTestResult({ status: 'testing', message: '연결 테스트 중...' });
     const res = await testGeminiApiKey(apiKey);
-    setApiKeyTestResult({
-      status: res.ok ? 'ok' : 'error',
-      message: res.message,
-    });
+    setApiKeyTestResult({ status: res.ok ? 'ok' : 'error', message: res.message });
   }, [apiKey]);
 
   const updateConfig = useCallback((patch: Partial<BusConfig>) => {
-    // targetArrivalTime은 현재 세션의 anchorTime과 동기화
     if (patch.targetArrivalTime !== undefined) {
       const newTime = patch.targetArrivalTime;
       setSessions((prev) => {
-        const curr = prev[stateRef.current.activeSessionKey];
+        const currKey = stateRef.current.activeSessionKey;
+        const curr = prev[currKey];
+        if (!curr) return prev;
         const nextCfg: BusConfig = {
           ...stateRef.current.config,
           ...patch,
@@ -396,7 +399,6 @@ export function useBusRoutePlanner() {
 
     setConfig((prev) => {
       const merged = { ...prev, ...patch };
-      // busCount 또는 기본 정원 변경 시 vehicles 배열 동기화
       if (patch.busCount !== undefined) {
         merged.vehicles = resolveBusVehicles(merged);
       } else if (patch.seatCapacity !== undefined || patch.escortSeats !== undefined) {
@@ -409,6 +411,47 @@ export function useBusRoutePlanner() {
       return merged;
     });
   }, []);
+
+  const setWeatherAlert = useCallback((mode: WeatherAlertMode) => {
+    pushHistory();
+    const nextTrafficFactor = mode === 'heavy_snow' ? 1.4 : mode === 'rain' ? 1.2 : 1.0;
+    const nextConfig: BusConfig = {
+      ...stateRef.current.config,
+      weatherAlert: mode,
+      trafficFactor: nextTrafficFactor,
+    };
+    setConfig(nextConfig);
+    setSessions((prev) => {
+      const next: Record<RouteSessionKey, RouteSessionState> = {};
+      for (const [k, sess] of Object.entries(prev)) {
+        const sessCfg: BusConfig = {
+          ...nextConfig,
+          direction: sess.direction,
+          targetArrivalTime: sess.anchorTime,
+          vehicles: resolveBusVehicles(nextConfig),
+        };
+        next[k] = {
+          ...sess,
+          candidatePlans: sess.candidatePlans.map((plan) =>
+            recalculatePlan({
+              plan,
+              allStops: sess.stops,
+              config: sessCfg,
+              legOverrides: sess.legOverrides,
+            })
+          ),
+        };
+      }
+      return next;
+    });
+    const label =
+      mode === 'heavy_snow'
+        ? '폭설·결빙 비상 모드 (혼잡 1.4x · 승하차 +1분)'
+        : mode === 'rain'
+          ? '우천·호우 모드 (혼잡 1.2x)'
+          : '정상 기상 모드 (혼잡 1.0x)';
+    setProgress((p) => ({ ...p, message: `기상 시나리오 전환: ${label}`, error: undefined }));
+  }, [pushHistory]);
 
   const updateVehicleSpec = useCallback(
     (busNumber: number, patch: Partial<BusVehicleSpec>) => {
@@ -429,14 +472,86 @@ export function useBusRoutePlanner() {
     setIsNoticeCustomEdited(false);
   }, []);
 
-  /** 등교 노선 정류장을 현재 하교 세션에 역순으로 1클릭 복제 */
+  /** 동적 커스텀 차수 추가 (예: 방과후 월·수·금 / 화·목 / 단축수업 등) */
+  const addCustomSession = useCallback(
+    (params: {
+      label: string;
+      daysLabel: string;
+      direction: ScheduleDirection;
+      anchorTime: string;
+      cloneFromActive?: boolean;
+    }) => {
+      pushHistory();
+      const key = `custom-${Date.now()}`;
+      const baseStops =
+        params.cloneFromActive !== false
+          ? stateRef.current.sessions[stateRef.current.activeSessionKey]?.stops.map((s) => ({
+              ...s,
+            })) ?? []
+          : [];
+      const draft: PersistedSessionDraft = {
+        key,
+        label: params.label.trim() || '추가 차수',
+        daysLabel: params.daysLabel.trim() || '월·수·금',
+        direction: params.direction,
+        anchorTime: params.anchorTime || (params.direction === 'from_school' ? '16:10' : '08:20'),
+        stops: baseStops,
+        legOverrides: {},
+      };
+      const hydrated = hydrateSessionState(draft, stateRef.current.config);
+      setSessions((prev) => ({ ...prev, [key]: hydrated }));
+      setSessionOrder((prev) => [...prev, key]);
+      setActiveSessionKey(key);
+      setIsNoticeCustomEdited(false);
+      setProgress((p) => ({
+        ...p,
+        message: `새 운행 차수 "${draft.label} (${draft.daysLabel})"을(를) 추가했습니다.`,
+        error: undefined,
+      }));
+    },
+    [pushHistory]
+  );
+
+  const updateSessionMeta = useCallback(
+    (key: RouteSessionKey, patch: Partial<Pick<RouteSessionState, 'label' | 'daysLabel'>>) => {
+      setSessions((prev) => {
+        const target = prev[key];
+        if (!target) return prev;
+        return { ...prev, [key]: { ...target, ...patch } };
+      });
+    },
+    []
+  );
+
+  const removeCustomSession = useCallback(
+    (key: RouteSessionKey) => {
+      if (key === 'commute') return;
+      pushHistory();
+      setSessionOrder((prev) => {
+        const next = prev.filter((k) => k !== key);
+        if (stateRef.current.activeSessionKey === key) {
+          setActiveSessionKey(next[0] ?? 'commute');
+        }
+        return next;
+      });
+      setSessions((prev) => {
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      });
+      setProgress((p) => ({ ...p, message: '선택한 차수 노선을 삭제했습니다.' }));
+    },
+    [pushHistory]
+  );
+
   const cloneCommuteToCurrentSession = useCallback(() => {
     if (activeSessionKey === 'commute') return;
     pushHistory();
     setSessions((prev) => {
-      const commuteStops = prev.commute.stops;
+      const commuteStops = prev.commute?.stops ?? [];
       const reversed: StopInput[] = [...commuteStops].reverse().map((s) => ({ ...s }));
       const curr = prev[activeSessionKey];
+      if (!curr) return prev;
       const sessConfig: BusConfig = {
         ...stateRef.current.config,
         direction: curr.direction,
@@ -466,6 +581,7 @@ export function useBusRoutePlanner() {
       setSessions((prev) => {
         const key = stateRef.current.activeSessionKey;
         const curr = prev[key];
+        if (!curr) return prev;
         const nextStops = updater(curr.stops);
         const sessConfig: BusConfig = {
           ...stateRef.current.config,
@@ -523,6 +639,7 @@ export function useBusRoutePlanner() {
       setSessions((prev) => {
         const key = stateRef.current.activeSessionKey;
         const curr = prev[key];
+        if (!curr) return prev;
         const nextStops = mode === 'replace' ? newStops : [...curr.stops, ...newStops];
         const sessConfig: BusConfig = {
           ...stateRef.current.config,
@@ -554,6 +671,7 @@ export function useBusRoutePlanner() {
     setSessions((prev) => {
       const key = stateRef.current.activeSessionKey;
       const curr = prev[key];
+      if (!curr) return prev;
       const sessConfig: BusConfig = {
         ...stateRef.current.config,
         direction: curr.direction,
@@ -563,11 +681,7 @@ export function useBusRoutePlanner() {
         ...prev,
         [key]: {
           ...curr,
-          candidatePlans: generateLocalCandidatePlans(
-            curr.stops,
-            sessConfig,
-            curr.legOverrides
-          ),
+          candidatePlans: generateLocalCandidatePlans(curr.stops, sessConfig, curr.legOverrides),
           activePlanIndex: 0,
         },
       };
@@ -582,13 +696,9 @@ export function useBusRoutePlanner() {
   const setActivePlanIndex = useCallback((index: number) => {
     setSessions((prev) => {
       const key = stateRef.current.activeSessionKey;
-      return {
-        ...prev,
-        [key]: {
-          ...prev[key],
-          activePlanIndex: index,
-        },
-      };
+      const curr = prev[key];
+      if (!curr) return prev;
+      return { ...prev, [key]: { ...curr, activePlanIndex: index } };
     });
   }, []);
 
@@ -598,6 +708,7 @@ export function useBusRoutePlanner() {
       setSessions((prev) => {
         const key = stateRef.current.activeSessionKey;
         const curr = prev[key];
+        if (!curr) return prev;
         const sessConfig: BusConfig = {
           ...stateRef.current.config,
           direction: curr.direction,
@@ -633,6 +744,7 @@ export function useBusRoutePlanner() {
       setSessions((prev) => {
         const key = stateRef.current.activeSessionKey;
         const curr = prev[key];
+        if (!curr) return prev;
         const nextOverrides = {
           ...curr.legOverrides,
           [overrideKey]: Math.max(1, Math.min(120, minutes)),
@@ -666,6 +778,7 @@ export function useBusRoutePlanner() {
     setSessions((prev) => {
       const key = stateRef.current.activeSessionKey;
       const curr = prev[key];
+      if (!curr) return prev;
       const sessConfig: BusConfig = {
         ...stateRef.current.config,
         direction: curr.direction,
@@ -689,7 +802,6 @@ export function useBusRoutePlanner() {
     });
   }, []);
 
-  /** 기본 샘플 또는 사용자 저장 프리셋 적용 */
   const applyPreset = useCallback(
     (presetId: string) => {
       const builtIn = ROUTE_PRESETS.find((p) => p.id === presetId);
@@ -697,13 +809,16 @@ export function useBusRoutePlanner() {
         pushHistory();
         const nextCfg: BusConfig = {
           ...builtIn.config,
+          weatherAlert: 'normal',
           vehicles: resolveBusVehicles(builtIn.config),
         };
         const nextDrafts = buildDefaultSessionsFromCommute(nextCfg, builtIn.stops);
+        const order = Object.keys(nextDrafts);
         setSelectedPresetId(builtIn.id);
         setConfig(nextCfg);
-        setActiveSessionKey('commute');
         setSessions(hydrateAllSessions(nextDrafts, nextCfg));
+        setSessionOrder(order);
+        setActiveSessionKey(order[0] ?? 'commute');
         setFallbackCitations(builtIn.sampleCitations);
         setMapsSnapshot(null);
         setMapsFromCache(false);
@@ -730,10 +845,12 @@ export function useBusRoutePlanner() {
         };
         const nextDrafts =
           custom.sessions ?? buildDefaultSessionsFromCommute(nextCfg, custom.stops);
+        const order = custom.sessionOrder?.filter((k) => Boolean(nextDrafts[k])) ?? Object.keys(nextDrafts);
         setSelectedPresetId(custom.id);
         setConfig(nextCfg);
-        setActiveSessionKey('commute');
         setSessions(hydrateAllSessions(nextDrafts, nextCfg));
+        setSessionOrder(order);
+        setActiveSessionKey(order[0] ?? 'commute');
         setMapsSnapshot(null);
         setMapsFromCache(false);
         setIsNoticeCustomEdited(false);
@@ -756,8 +873,9 @@ export function useBusRoutePlanner() {
       name: cleanName,
       savedAt: new Date().toISOString(),
       config: stateRef.current.config,
-      stops: stateRef.current.sessions.commute.stops,
+      stops: stateRef.current.sessions.commute?.stops ?? [],
       sessions: serializeSessions(stateRef.current.sessions),
+      sessionOrder: stateRef.current.sessionOrder,
     };
     await saveUserPreset(preset);
     const updated = await listUserPresets();
@@ -774,20 +892,20 @@ export function useBusRoutePlanner() {
     await deleteUserPreset(presetId);
     const updated = await listUserPresets();
     setUserPresets(updated);
-    setProgress((p) => ({
-      ...p,
-      message: '저장된 사용자 프리셋을 삭제했습니다.',
-    }));
+    setProgress((p) => ({ ...p, message: '저장된 사용자 프리셋을 삭제했습니다.' }));
   }, []);
 
-  const exportBackupJson = useCallback((includeLocalRiders: boolean): string => {
-    return buildWorkspaceBackupJson({
-      config: stateRef.current.config,
-      sessions: serializeSessions(stateRef.current.sessions),
-      localRiderMap,
-      includeLocalRiders,
-    });
-  }, [localRiderMap]);
+  const exportBackupJson = useCallback(
+    (includeLocalRiders: boolean): string =>
+      buildWorkspaceBackupJson({
+        config: stateRef.current.config,
+        sessions: serializeSessions(stateRef.current.sessions),
+        sessionOrder: stateRef.current.sessionOrder,
+        localRiderMap,
+        includeLocalRiders,
+      }),
+    [localRiderMap]
+  );
 
   const importBackupJson = useCallback(
     (rawJson: string) => {
@@ -797,9 +915,13 @@ export function useBusRoutePlanner() {
         ...payload.config,
         vehicles: resolveBusVehicles(payload.config),
       };
+      const hydrated = hydrateAllSessions(payload.sessions, nextCfg);
+      const order =
+        payload.sessionOrder?.filter((k) => Boolean(hydrated[k])) ?? Object.keys(hydrated);
       setConfig(nextCfg);
-      setSessions(hydrateAllSessions(payload.sessions, nextCfg));
-      setActiveSessionKey('commute');
+      setSessions(hydrated);
+      setSessionOrder(order);
+      setActiveSessionKey(order[0] ?? 'commute');
       setIsNoticeCustomEdited(false);
       if (payload.localRiderMap) {
         setLocalRiderMap(payload.localRiderMap);
@@ -849,7 +971,6 @@ export function useBusRoutePlanner() {
     setNotice((prev) => ({ ...prev, ...patch }));
   }, []);
 
-  /** Stage 1 단독 실행 또는 강제 갱신 */
   const executeStage1Only = useCallback(
     async (forceRefresh = false) => {
       if (!apiKey.trim()) {
@@ -882,7 +1003,6 @@ export function useBusRoutePlanner() {
         const allSnaps = await listMapsSnapshots();
         setCachedSnapshotsCount(allSnaps.length);
 
-        // 파싱된 소요시간(to_school_min, to_next_min)과 승차 메모 반영
         mutateActiveSessionStops((prev) =>
           prev.map((s) => {
             const est = snapshot.stopEstimates.find((e) => e.stopId === s.id);
@@ -917,7 +1037,6 @@ export function useBusRoutePlanner() {
     [apiKey, effectiveConfig, mutateActiveSessionStops]
   );
 
-  /** Stage 1 → Stage 2 연속 실행 */
   const runFullAllocationPipeline = useCallback(
     async (forceMapsRefresh = false) => {
       if (!apiKey.trim()) {
@@ -987,7 +1106,6 @@ export function useBusRoutePlanner() {
     ]
   );
 
-  /** Stage 3: 학부모 가정통신문 & 동승 안전도우미 매뉴얼 AI 생성 */
   const executeStage3Notice = useCallback(async () => {
     if (!activePlan) return;
     if (!apiKey.trim()) {
@@ -1071,11 +1189,17 @@ export function useBusRoutePlanner() {
     importBackupJson,
     config: effectiveConfig,
     updateConfig,
+    setWeatherAlert,
     updateVehicleSpec,
     activeSessionKey,
     sessions,
+    sessionOrder,
+    orderedSessions,
     activeSession,
     switchSession,
+    addCustomSession,
+    updateSessionMeta,
+    removeCustomSession,
     cloneCommuteToCurrentSession,
     stops: activeSession.stops,
     addStop,
@@ -1091,6 +1215,7 @@ export function useBusRoutePlanner() {
     setActivePlanIndex,
     rebalanceLocally,
     moveStop,
+    siblingSplitWarnings,
     canUndo: pastHistory.length > 0,
     canRedo: futureHistory.length > 0,
     undo,

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Armchair,
   ArrowDown,
   ArrowRight,
   ArrowUp,
@@ -12,6 +13,7 @@ import {
   ExternalLink,
   GripVertical,
   Map,
+  QrCode,
   Redo2,
   School,
   Undo2,
@@ -19,6 +21,7 @@ import {
 } from 'lucide-react';
 import { buildBusGoogleMapsDirectionsUrl } from '../../services/maps/googleMapsDeepLink';
 import { computePlanMetrics } from '../../services/verifier/routeVerifier';
+import type { SiblingSplitWarning } from '../../services/verifier/seatAllocator';
 import type { BusConfig, BusRoutePlan, PlaceCitation } from '../../types/busRoute';
 import { BusRouteSvgTimeline } from '../BusRouteSvgTimeline';
 import { MapsAttributionBlock } from '../MapsAttributionBlock';
@@ -31,12 +34,15 @@ interface BusAllocationBoardTabProps {
   plan: BusRoutePlan;
   citations: PlaceCitation[];
   mapsFromCache: boolean;
+  siblingSplitWarnings: SiblingSplitWarning[];
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
   onSelectPlan: (idx: number) => void;
   onMoveStop: (stopId: string, targetBusNumber: number, targetIndex?: number) => void;
+  onOpenSeatMap: () => void;
+  onOpenQrShare: () => void;
 }
 
 export function BusAllocationBoardTab({
@@ -47,12 +53,15 @@ export function BusAllocationBoardTab({
   plan,
   citations,
   mapsFromCache,
+  siblingSplitWarnings,
   canUndo,
   canRedo,
   onUndo,
   onRedo,
   onSelectPlan,
   onMoveStop,
+  onOpenSeatMap,
+  onOpenQrShare,
 }: BusAllocationBoardTabProps) {
   const [draggingStopId, setDraggingStopId] = useState<string | null>(null);
   const [dragOverBus, setDragOverBus] = useState<number | null>(null);
@@ -149,8 +158,57 @@ export function BusAllocationBoardTab({
               <span>1안 vs 2안 비교</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={onOpenSeatMap}
+            data-testid="open-seat-map-btn"
+            className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100"
+          >
+            <Armchair className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>좌석 배치도</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenQrShare}
+            data-testid="open-qr-share-btn"
+            className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-900 hover:bg-emerald-100"
+          >
+            <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>학부모 QR 공유</span>
+          </button>
         </div>
       </div>
+
+      {/* 형제·자매 분리 경고 및 다회전 회차 충돌 경고 */}
+      {siblingSplitWarnings.length > 0 && (
+        <div
+          className="space-y-1 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-900"
+          data-testid="sibling-split-warning"
+        >
+          <div className="flex items-center gap-1.5 font-bold">
+            <AlertTriangle className="h-4 w-4 text-rose-600" aria-hidden="true" />
+            <span>형제·자매 호차 분리 경고 ({siblingSplitWarnings.length}건)</span>
+          </div>
+          {siblingSplitWarnings.map((w) => (
+            <p key={w.siblingGroup}>{w.message}</p>
+          ))}
+        </div>
+      )}
+
+      {plan.turnaroundConflicts && plan.turnaroundConflicts.length > 0 && (
+        <div
+          className="space-y-1 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950"
+          data-testid="turnaround-conflict-warning"
+        >
+          <div className="flex items-center gap-1.5 font-bold">
+            <AlertTriangle className="h-4 w-4 text-amber-600" aria-hidden="true" />
+            <span>다회전(1·2회전) 회차 시간 충돌 경고</span>
+          </div>
+          {plan.turnaroundConflicts.map((c) => (
+            <p key={`${c.plateNumber}-${c.round2BusLabel}`}>{c.message}</p>
+          ))}
+        </div>
+      )}
 
       {/* Stage 2 폴백 투명성 배너 */}
       {plan.fallbackNotice && (

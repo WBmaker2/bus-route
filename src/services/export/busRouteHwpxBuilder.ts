@@ -5,6 +5,8 @@ import type {
   LocalRiderMap,
   ParentNoticeAndManual,
   PlaceCitation,
+  RouteSessionState,
+  StopInput,
 } from '../../types/busRoute';
 import { buildContainerXml, buildManifestXml, buildVersionXml } from './templates/containerXml';
 import { buildContentHpf, buildSettingsXml } from './templates/contentHpf';
@@ -12,6 +14,9 @@ import { buildHeaderXml } from './templates/headerXml';
 import { buildTimetableSectionXml } from './templates/timetableSectionXml';
 import { buildNoticeSectionXml } from './templates/noticeSectionXml';
 import { buildChecklistSectionXml } from './templates/checklistSectionXml';
+import { buildSeatMapSectionXml } from './templates/seatMapSectionXml';
+import { buildSafetyAuditSectionXml } from './templates/safetyAuditSectionXml';
+import { buildIntegratedNoticeSectionXml } from './templates/integratedNoticeSectionXml';
 import { buildRiderCsvString } from './riderCsvExporter';
 
 export const HWPX_MIMETYPE = 'application/hwp+zip';
@@ -54,6 +59,7 @@ export interface HwpxExportInput {
   localRiderMap: LocalRiderMap;
   citations: PlaceCitation[];
   sessionLabel?: string;
+  stops?: StopInput[];
 }
 
 export async function buildTimetableHwpx(input: HwpxExportInput): Promise<Uint8Array> {
@@ -100,25 +106,88 @@ export async function buildChecklistHwpx(input: HwpxExportInput): Promise<Uint8A
   });
 }
 
+export async function buildSeatMapHwpx(input: HwpxExportInput): Promise<Uint8Array> {
+  const { sectionXml, previewText } = buildSeatMapSectionXml({
+    config: input.config,
+    plan: input.plan,
+    localRiderMap: input.localRiderMap,
+    sessionLabel: input.sessionLabel,
+  });
+  return packHwpxPackage({
+    title: `${input.config.schoolName} [${input.sessionLabel || '등교'}] 호차별 좌석 배치도`,
+    sectionXml,
+    previewText,
+  });
+}
+
+export async function buildSafetyAuditHwpx(input: HwpxExportInput): Promise<Uint8Array> {
+  const fallbackStops: StopInput[] =
+    input.stops ??
+    input.plan.buses.flatMap((b) =>
+      b.stops.map((s) => ({
+        id: s.stopId,
+        name: s.stopName,
+        nameEn: s.stopName,
+        areaHint: s.areaHint,
+        areaHintEn: s.areaHint,
+        riderCount: s.riderCount,
+        estimatedMinutesToSchool: s.rideMinutesToSchool,
+        legMinutesFromPrev: s.baseLegMinutes,
+        boardingNote: s.boardingNote,
+      }))
+    );
+
+  const { sectionXml, previewText } = buildSafetyAuditSectionXml({
+    config: input.config,
+    plan: input.plan,
+    stops: fallbackStops,
+    sessionLabel: input.sessionLabel,
+  });
+  return packHwpxPackage({
+    title: `${input.config.schoolName} 어린이 통학버스 안전점검표`,
+    sectionXml,
+    previewText,
+  });
+}
+
+export async function buildIntegratedNoticeHwpx(params: {
+  config: BusConfig;
+  sessions: RouteSessionState[];
+  notice: ParentNoticeAndManual;
+  citations: PlaceCitation[];
+}): Promise<Uint8Array> {
+  const { sectionXml, previewText } = buildIntegratedNoticeSectionXml(params);
+  return packHwpxPackage({
+    title: `${params.config.schoolName} 등·하교 통학차량 통합 가정통신문`,
+    sectionXml,
+    previewText,
+  });
+}
+
 export interface BusRouteExportBundle {
   timetableBytes: Uint8Array;
   noticeBytes: Uint8Array;
   checklistBytes: Uint8Array;
+  seatMapBytes: Uint8Array;
+  safetyAuditBytes: Uint8Array;
   csvText: string;
   bundleZipBytes: Uint8Array;
 }
 
 /**
- * 3종 .hwpx 문서 + 로컬 실명 재결합 CSV를 하나의 ZIP 패키지로 생성
+ * 단일 차수 5종 .hwpx 문서 + 로컬 실명 재결합 CSV 일괄 ZIP 생성
  */
 export async function buildBusRouteBundleZip(
   input: HwpxExportInput
 ): Promise<BusRouteExportBundle> {
-  const [timetableBytes, noticeBytes, checklistBytes] = await Promise.all([
-    buildTimetableHwpx(input),
-    buildNoticeHwpx(input),
-    buildChecklistHwpx(input),
-  ]);
+  const [timetableBytes, noticeBytes, checklistBytes, seatMapBytes, safetyAuditBytes] =
+    await Promise.all([
+      buildTimetableHwpx(input),
+      buildNoticeHwpx(input),
+      buildChecklistHwpx(input),
+      buildSeatMapHwpx(input),
+      buildSafetyAuditHwpx(input),
+    ]);
 
   const csvText = buildRiderCsvString({
     config: input.config,
@@ -130,7 +199,9 @@ export async function buildBusRouteBundleZip(
   bundle.file('1_호차별_운행시간표.hwpx', timetableBytes, { compression: 'STORE' });
   bundle.file('2_통학버스_가정통신문.hwpx', noticeBytes, { compression: 'STORE' });
   bundle.file('3_동승안전도우미_탑승체크리스트.hwpx', checklistBytes, { compression: 'STORE' });
-  bundle.file('4_호차별_탑승명단.csv', `\uFEFF${csvText}`, { compression: 'DEFLATE' });
+  bundle.file('4_호차별_좌석배치도.hwpx', seatMapBytes, { compression: 'STORE' });
+  bundle.file('5_어린이통학버스_안전점검표.hwpx', safetyAuditBytes, { compression: 'STORE' });
+  bundle.file('6_호차별_탑승명단.csv', `\uFEFF${csvText}`, { compression: 'DEFLATE' });
 
   const bundleZipBytes = await bundle.generateAsync({ type: 'uint8array' });
 
@@ -138,14 +209,78 @@ export async function buildBusRouteBundleZip(
     timetableBytes,
     noticeBytes,
     checklistBytes,
+    seatMapBytes,
+    safetyAuditBytes,
     csvText,
     bundleZipBytes,
   };
 }
 
 /**
- * 브라우저 파일 다운로드 트리거 헬퍼
+ * 전 차수(등교 + 하교 1차 + 하교 2차 + 커스텀 차수) 통합 가정통신문 + 차수별 폴더 정리 일괄 ZIP
  */
+export async function buildIntegratedAllSessionsZip(params: {
+  config: BusConfig;
+  sessions: RouteSessionState[];
+  notice: ParentNoticeAndManual;
+  localRiderMap: LocalRiderMap;
+  citations: PlaceCitation[];
+}): Promise<Uint8Array> {
+  const { config, sessions, notice, localRiderMap, citations } = params;
+  const zip = new JSZip();
+
+  // 루트에 전 차수 통합 가정통신문 1부 배치
+  const integratedNoticeBytes = await buildIntegratedNoticeHwpx({
+    config,
+    sessions,
+    notice,
+    citations,
+  });
+  zip.file('0_전차수_통합_가정통신문.hwpx', integratedNoticeBytes, { compression: 'STORE' });
+
+  // 각 차수별 폴더에 운행시간표 · 체크리스트 · 좌석배치도 · 안전점검표 · CSV 배치
+  for (let i = 0; i < sessions.length; i++) {
+    const sess = sessions[i];
+    const plan = sess.candidatePlans[sess.activePlanIndex] ?? sess.candidatePlans[0];
+    if (!plan) continue;
+
+    const sessConfig: BusConfig = {
+      ...config,
+      direction: sess.direction,
+      targetArrivalTime: sess.anchorTime,
+    };
+    const folderName = `${i + 1}_${sess.label.replace(/[\s/()]+/g, '_')}`;
+    const folder = zip.folder(folderName);
+    if (!folder) continue;
+
+    const input: HwpxExportInput = {
+      config: sessConfig,
+      plan,
+      notice,
+      localRiderMap,
+      citations,
+      sessionLabel: `${sess.label} (${sess.daysLabel})`,
+      stops: sess.stops,
+    };
+
+    const [tt, chk, seat, audit] = await Promise.all([
+      buildTimetableHwpx(input),
+      buildChecklistHwpx(input),
+      buildSeatMapHwpx(input),
+      buildSafetyAuditHwpx(input),
+    ]);
+    const csv = buildRiderCsvString({ config: sessConfig, plan, localRiderMap });
+
+    folder.file('1_호차별_운행시간표.hwpx', tt, { compression: 'STORE' });
+    folder.file('2_동승안전도우미_탑승체크리스트.hwpx', chk, { compression: 'STORE' });
+    folder.file('3_호차별_좌석배치도.hwpx', seat, { compression: 'STORE' });
+    folder.file('4_어린이통학버스_안전점검표.hwpx', audit, { compression: 'STORE' });
+    folder.file('5_호차별_탑승명단.csv', `\uFEFF${csv}`, { compression: 'DEFLATE' });
+  }
+
+  return zip.generateAsync({ type: 'uint8array' });
+}
+
 export function triggerBrowserDownload(
   bytes: Uint8Array | string,
   filename: string,

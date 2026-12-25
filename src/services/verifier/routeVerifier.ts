@@ -3,7 +3,9 @@ import type {
   BusConfig,
   BusRoutePlan,
   BusVehicleSpec,
+  Coordinates,
   LegDurationOverrides,
+  MultiRoundTurnaroundConflict,
   ScheduledStop,
   ScheduleDirection,
   StopInput,
@@ -21,7 +23,7 @@ export interface BusDraft {
 }
 
 /**
- * 차량 스펙 배열 정규화 (config.busCount에 맞춰 이종 정원 리스트 동기화)
+ * 차량 스펙 배열 정규화 (config.busCount에 맞춰 이종 정원 및 다회전 리스트 동기화)
  */
 export function resolveBusVehicles(config: BusConfig): BusVehicleSpec[] {
   const count = Math.max(1, config.busCount);
@@ -37,6 +39,8 @@ export function resolveBusVehicles(config: BusConfig): BusVehicleSpec[] {
         label: found.label?.trim() || `${i}호차`,
         seatCapacity: Math.max(10, found.seatCapacity || config.seatCapacity),
         escortSeats: Math.max(0, found.escortSeats ?? config.escortSeats),
+        tripRound: found.tripRound ?? 1,
+        turnaroundMinutes: Math.max(0, found.turnaroundMinutes ?? 5),
       });
     } else {
       result.push({
@@ -44,24 +48,20 @@ export function resolveBusVehicles(config: BusConfig): BusVehicleSpec[] {
         label: `${i}호차`,
         seatCapacity: Math.max(10, config.seatCapacity),
         escortSeats: Math.max(0, config.escortSeats),
+        tripRound: 1,
+        turnaroundMinutes: 5,
       });
     }
   }
   return result;
 }
 
-/**
- * 특정 차량(또는 기본 설정)의 실정원 계산 (차량 총 정원 - 동승 안전도우미/인솔교사 좌석)
- */
 export function getEffectiveCapacity(
   spec: Pick<BusConfig, 'seatCapacity' | 'escortSeats'>
 ): number {
   return Math.max(1, spec.seatCapacity - spec.escortSeats);
 }
 
-/**
- * 특정 호차 번호의 차량 스펙 조회
- */
 export function getVehicleSpecForBus(config: BusConfig, busNumber: number): BusVehicleSpec {
   const vehicles = resolveBusVehicles(config);
   return (
@@ -70,24 +70,18 @@ export function getVehicleSpecForBus(config: BusConfig, busNumber: number): BusV
       label: `${busNumber}호차`,
       seatCapacity: config.seatCapacity,
       escortSeats: config.escortSeats,
+      tripRound: 1,
+      turnaroundMinutes: 5,
     }
   );
 }
 
-/**
- * "HH:MM" → 하루 기준 분(minute) 변환
- */
 export function parseTimeToMinutes(timeStr: string): number {
   const match = /^(\d{1,2}):(\d{2})$/.exec(timeStr.trim());
   if (!match) return 8 * 60 + 30;
-  const hours = Number(match[1]);
-  const minutes = Number(match[2]);
-  return hours * 60 + minutes;
+  return Number(match[1]) * 60 + Number(match[2]);
 }
 
-/**
- * 분(minute) → "HH:MM" 변환 (자정 넘김 안전 처리)
- */
 export function formatMinutesToTime(totalMinutes: number): string {
   const normalized = ((Math.round(totalMinutes) % 1440) + 1440) % 1440;
   const hours = Math.floor(normalized / 60);
@@ -95,21 +89,118 @@ export function formatMinutesToTime(totalMinutes: number): string {
   return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
 }
 
-/**
- * 구간 오버라이드 키 생성 ("stopA->stopB", "stopA->SCHOOL", "SCHOOL->stopA")
- */
-export function makeLegKey(
-  fromId: string | 'SCHOOL',
-  toId: string | 'SCHOOL'
-): string {
+export function makeLegKey(fromId: string | 'SCHOOL', toId: string | 'SCHOOL'): string {
   return `${fromId}->${toId}`;
 }
 
 /**
+ * 기상특보 모드 반영 실효 혼잡 계수 및 승하차 대기시간 계산
+ */
+export function resolveWeatherAdjustedParams(config: BusConfig): {
+  trafficFactor: number;
+  dwellMinutes: number;
+} {
+  const mode = config.weatherAlert ?? 'normal';
+  if (mode === 'heavy_snow') {
+    return {
+      trafficFactor: Math.max(config.trafficFactor, 1.4),
+      dwellMinutes: config.dwellMinutesPerStop + 1,
+    };
+  }
+  if (mode === 'rain') {
+    return {
+      trafficFactor: Math.max(config.trafficFactor, 1.2),
+      dwellMinutes: config.dwellMinutesPerStop,
+    };
+  }
+  return {
+    trafficFactor: Math.max(0.5, config.trafficFactor),
+    dwellMinutes: Math.max(0, config.dwellMinutesPerStop),
+  };
+}
+
+/**
+ * 학교 좌표 기준 방위각(Sector) 정렬:
+ * 정류장 좌표(`coords`)가 절반 이상 존재할 때 학교 중심 방위각(`atan2`) 순으로 정렬하여
+ * 동·서·남·북 지리적 권역이 자연스럽게 묶이도록 지원한다.
+ */
+export function sortStopsByGeographicSector(
+  stops: StopInput[],
+  schoolCoords: Coordinates | null
+): { ordered: StopInput[]; usedSectorClustering: boolean } {
+  if (!schoolCoords) return { ordered: stops, usedSectorClustering: false };
+  const withCoordsCount = stops.filter((s) => s.coords).length;
+  if (withCoordsCount < Math.max(2, Math.ceil(stops.length * 0.5))) {
+    return { ordered: stops, usedSectorClustering: false };
+  }
+
+  const ordered = [...stops].sort((a, b) => {
+    const angleA = a.coords
+      ? Math.atan2(a.coords.lat - schoolCoords.lat, a.coords.lng - schoolCoords.lng)
+      : Math.PI * 2;
+    const angleB = b.coords
+      ? Math.atan2(b.coords.lat - schoolCoords.lat, b.coords.lng - schoolCoords.lng)
+      : Math.PI * 2;
+    return angleA - angleB;
+  });
+
+  return { ordered, usedSectorClustering: true };
+}
+
+/**
+ * 동일 차량(같은 plateNumber)이 1회전 + 2회전을 연달아 운행할 때 회차 여유 시간 충돌 검증
+ */
+export function verifyMultiRoundTurnaround(
+  buses: BusAssignment[],
+  config: BusConfig
+): MultiRoundTurnaroundConflict[] {
+  const conflicts: MultiRoundTurnaroundConflict[] = [];
+  const vehicles = resolveBusVehicles(config);
+  const byPlate = new Map<string, BusAssignment[]>();
+
+  for (const bus of buses) {
+    const plate = bus.plateNumber?.trim();
+    if (!plate || bus.stops.length === 0) continue;
+    const list = byPlate.get(plate) ?? [];
+    list.push(bus);
+    byPlate.set(plate, list);
+  }
+
+  for (const [plateNumber, group] of byPlate.entries()) {
+    const round1 = group.find((b) => b.tripRound === 1);
+    const round2 = group.find((b) => b.tripRound === 2);
+    if (!round1 || !round2) continue;
+
+    const v2 = vehicles.find((v) => v.busNumber === round2.busNumber);
+    const requiredBuffer = Math.max(0, v2?.turnaroundMinutes ?? 5);
+
+    // 1회전 종료 시각(등교면 학교 도착, 하교면 최종 하차) vs 2회전 시작 시각
+    const round1EndMin = parseTimeToMinutes(round1.schoolArrivalTime);
+    const round2StartMin = parseTimeToMinutes(round2.firstBoardingTime);
+    const actualGap = round2StartMin - round1EndMin;
+
+    if (actualGap < requiredBuffer) {
+      conflicts.push({
+        plateNumber,
+        round1BusLabel: round1.busLabel,
+        round2BusLabel: round2.busLabel,
+        round1EndTime: round1.schoolArrivalTime,
+        round2StartTime: round2.firstBoardingTime,
+        requiredBufferMinutes: requiredBuffer,
+        actualGapMinutes: actualGap,
+        message: `차량(${plateNumber}) 다회전 회차 충돌: ${round1.busLabel} 종료(${round1.schoolArrivalTime}) 후 ${round2.busLabel} 시작(${round2.firstBoardingTime})까지 여유 ${actualGap}분 (최소 ${requiredBuffer}분 필요)`,
+      });
+    }
+  }
+
+  return conflicts;
+}
+
+/**
  * 호차 내 정류장 목록에 대해:
- * - direction === 'to_school' (등교): 목표 도착 시각에서 역산하여 정류장별 탑승/출발 시각 계산
- * - direction === 'from_school' (하교): 학교 출발 시각에서 정방향 가산하여 정류장별 하차 도착/출발 시각 계산
- * 동시에 호차별 개별 실정원 초과 및 최장 탑승 시간 경고를 결정론적으로 검증한다.
+ * - direction === 'to_school' (등교): 목표 도착 시각에서 역산
+ * - direction === 'from_school' (하교): 학교 출발 시각에서 정방향 가산
+ * 동시에 호차별 이종 실정원 초과 및 최장 탑승 시간 경고를 결정론적으로 검증한다.
  */
 export function verifyBusAssignment(
   draft: BusDraft,
@@ -121,15 +212,13 @@ export function verifyBusAssignment(
   const effectiveCapacity = getEffectiveCapacity(vehicle);
   const direction: ScheduleDirection = config.direction ?? 'to_school';
   const anchorMinutes = parseTimeToMinutes(config.targetArrivalTime);
-  const dwell = Math.max(0, config.dwellMinutesPerStop);
-  const factor = Math.max(0.5, config.trafficFactor);
+  const { trafficFactor: factor, dwellMinutes: dwell } = resolveWeatherAdjustedParams(config);
 
   const validDraftStops = draft.stops.filter((item) => stopMap.has(item.stopId));
   const stopCount = validDraftStops.length;
   const scheduled: ScheduledStop[] = new Array(stopCount);
 
   if (direction === 'from_school') {
-    // 하교(정방향): 학교 출발 시각(anchorMinutes)에서 순차 가산
     let cursorMinutes = anchorMinutes;
     for (let i = 0; i < stopCount; i++) {
       const item = validDraftStops[i];
@@ -171,7 +260,6 @@ export function verifyBusAssignment(
       cursorMinutes = departureMinutes;
     }
   } else {
-    // 등교(역산): 학교 목표 도착 시각(anchorMinutes)에서 마지막 정류장부터 첫 정류장까지 역산
     let cursorMinutes = anchorMinutes;
     for (let i = stopCount - 1; i >= 0; i--) {
       const item = validDraftStops[i];
@@ -268,9 +356,11 @@ export function verifyBusAssignment(
     busLabel: draft.busLabel || vehicle.label || `${draft.busNumber}호차`,
     seatCapacity: vehicle.seatCapacity,
     escortSeats: vehicle.escortSeats,
+    tripRound: vehicle.tripRound ?? 1,
     plateNumber: vehicle.plateNumber,
     driverName: vehicle.driverName,
     escortName: vehicle.escortName,
+    safetyEducationDate: vehicle.safetyEducationDate,
     direction,
     stops: scheduled,
     totalRiders,
@@ -287,7 +377,7 @@ export function verifyBusAssignment(
 }
 
 /**
- * 전체 배차안 결정론적 검증 및 시각 재계산
+ * 전체 배차안 결정론적 검증 및 시각 재계산 (+ 다회전 회차 충돌 검증)
  */
 export function verifyBusRoutePlan(params: {
   id: string;
@@ -332,6 +422,7 @@ export function verifyBusRoutePlan(params: {
   const buses = busDrafts.map((draft) =>
     verifyBusAssignment(draft, stopMap, config, legOverrides)
   );
+  const turnaroundConflicts = verifyMultiRoundTurnaround(buses, config);
 
   const effectiveCapacityPerBus = getEffectiveCapacity(config);
   const totalRiders = buses.reduce((sum, b) => sum + b.totalRiders, 0);
@@ -344,9 +435,7 @@ export function verifyBusRoutePlan(params: {
 
   const validationMessages: string[] = [];
   if (overCapacityBusCount > 0) {
-    validationMessages.push(
-      `${overCapacityBusCount}대 차량이 호차 실정원을 초과했습니다.`
-    );
+    validationMessages.push(`${overCapacityBusCount}대 차량이 호차 실정원을 초과했습니다.`);
   }
   if (longRideBusCount > 0) {
     validationMessages.push(
@@ -359,11 +448,15 @@ export function verifyBusRoutePlan(params: {
   if (duplicateIds.length > 0) {
     validationMessages.push(`중복 배정된 정류장 ${duplicateIds.length}곳이 발견되었습니다.`);
   }
+  for (const conflict of turnaroundConflicts) {
+    validationMessages.push(conflict.message);
+  }
 
   const isValid =
     overCapacityBusCount === 0 &&
     unassignedStopIds.length === 0 &&
-    duplicateIds.length === 0;
+    duplicateIds.length === 0 &&
+    turnaroundConflicts.length === 0;
 
   return {
     id,
@@ -377,6 +470,7 @@ export function verifyBusRoutePlan(params: {
     overCapacityBusCount,
     longRideBusCount,
     unassignedStopIds,
+    turnaroundConflicts,
     isValid,
     validationMessages,
     source,
@@ -385,11 +479,6 @@ export function verifyBusRoutePlan(params: {
   };
 }
 
-/**
- * 호차 내 정류장 정렬 및 구간 기본 주행 시간 산출 헬퍼
- * - 등교(to_school): 학교에서 먼 정류장 → 가까운 정류장 순
- * - 하교(from_school): 학교에서 가까운 정류장 → 먼 정류장 순
- */
 function buildOrderedStopsForBus(
   bucket: StopInput[],
   direction: ScheduleDirection
@@ -440,8 +529,9 @@ function buildOrderedStopsForBus(
 }
 
 /**
- * 로컬 결정론적 균형 배차 알고리즘 (이종 차량 실정원 및 등·하교 방향 모두 지원)
- * 2종 후보안(1안: 권역 인접·정원 균형 배차, 2안: 정류장 수 균등·최장 탑승시간 단축)을 생성한다.
+ * 로컬 결정론적 균형 배차 알고리즘
+ * - 정류장 좌표가 있으면 학교 기준 방위각(Sector) 클러스터링을 자동 적용해 동선 꼬임을 최소화
+ * - 이종 차량 실정원 및 등·하교 방향 모두 지원
  */
 export function generateLocalCandidatePlans(
   stops: StopInput[],
@@ -454,18 +544,20 @@ export function generateLocalCandidatePlans(
   const totalCap = capacities.reduce((a, b) => a + b, 0) || 1;
   const direction: ScheduleDirection = config.direction ?? 'to_school';
 
-  // 전략 1: 권역/순서 기반 연속 분할 + 이종 실정원 비례 배정
+  const { ordered: sectorOrderedStops, usedSectorClustering } =
+    sortStopsByGeographicSector(stops, config.schoolCoords);
+
+  // 전략 1: 방위각 섹터/순서 기반 연속 분할 + 이종 실정원 비례 배정
   const bucketsA: StopInput[][] = Array.from({ length: busCount }, () => []);
   const loadsA = new Array<number>(busCount).fill(0);
-  const totalStudents = stops.reduce((sum, s) => sum + s.riderCount, 0);
+  const totalStudents = sectorOrderedStops.reduce((sum, s) => sum + s.riderCount, 0);
 
-  // 각 호차의 비례 목표 인원
   const proportionalTargets = capacities.map((cap) =>
     Math.min(cap, Math.ceil((totalStudents * cap) / totalCap))
   );
 
   let currentBus = 0;
-  for (const stop of stops) {
+  for (const stop of sectorOrderedStops) {
     if (
       currentBus < busCount - 1 &&
       bucketsA[currentBus].length > 0 &&
@@ -498,7 +590,7 @@ export function generateLocalCandidatePlans(
     stops: buildOrderedStopsForBus(bucket, direction),
   }));
 
-  // 전략 2: 정류장 수 균등·최장 탑승시간 단축 (이종 차량 실정원 비율 고려)
+  // 전략 2: 정류장 수 균등·최장 탑승시간 단축
   const sortedByDist = [...stops].sort((a, b) =>
     direction === 'from_school'
       ? a.estimatedMinutesToSchool - b.estimatedMinutesToSchool
@@ -533,8 +625,12 @@ export function generateLocalCandidatePlans(
   return [
     verifyBusRoutePlan({
       id: `local-plan-a-${direction}`,
-      planName: '1안 · 권역 인접·정원 균형 배차',
-      strategySummary: `인접 정류장을 우선 묶어 이동 동선을 줄이고, 호차별 실정원(총 ${totalCap}석) 이내로 비례 균형 배차합니다.`,
+      planName: usedSectorClustering
+        ? '1안 · 방위각 권역(Sector)·정원 균형 배차'
+        : '1안 · 권역 인접·정원 균형 배차',
+      strategySummary: usedSectorClustering
+        ? `학교 기준 방위각 섹터 클러스터링으로 동선 교차를 줄이고, 호차별 실정원(총 ${totalCap}석) 이내로 균형 배차합니다.`
+        : `인접 정류장을 우선 묶어 이동 동선을 줄이고, 호차별 실정원(총 ${totalCap}석) 이내로 비례 균형 배차합니다.`,
       busDrafts: draftsA,
       allStops: stops,
       config,
@@ -554,10 +650,6 @@ export function generateLocalCandidatePlans(
   ];
 }
 
-/**
- * 드래그 앤 드롭 등으로 특정 정류장을 다른 호차(또는 같은 호차 내 다른 위치)로 이동 후 즉시 재검증
- * - 이동으로 이웃 관계가 바뀐 정류장의 baseLegMinutes를 새 이웃/학교 기준으로 재계산하여 시간표 왜곡 방지
- */
 export function moveStopBetweenBuses(params: {
   plan: BusRoutePlan;
   stopId: string;
@@ -578,7 +670,6 @@ export function moveStopBetweenBuses(params: {
       busNumber: bus.busNumber,
       busLabel: bus.busLabel,
       stops: filtered.map((s, idx) => {
-        // 기존 호차에서 정류장이 빠져 마지막/첫 지점이 바뀐 경우 기본 구간 시간 재평가
         const isBoundaryChanged =
           wasModified &&
           ((direction === 'to_school' && idx === filtered.length - 1) ||
@@ -599,7 +690,6 @@ export function moveStopBetweenBuses(params: {
         : Math.max(0, Math.min(targetIndex, targetBus.stops.length));
     targetBus.stops.splice(insertAt, 0, { stopId });
 
-    // 새 이웃 관계에 따라 삽입 지점 전후의 baseLegMinutes 재평가
     if (insertAt > 0 && targetBus.stops[insertAt - 1]) {
       const prevStop = stopMap.get(targetBus.stops[insertAt - 1].stopId);
       const currStop = stopMap.get(stopId);
@@ -652,9 +742,6 @@ export function moveStopBetweenBuses(params: {
   });
 }
 
-/**
- * 혼잡 계수, 도착/출발 시각, 호차별 정원, 구간 소요시간 등 설정 변경 시 현재 배차안 즉시 재계산
- */
 export function recalculatePlan(params: {
   plan: BusRoutePlan;
   allStops: StopInput[];
@@ -698,9 +785,6 @@ export function recalculatePlan(params: {
   });
 }
 
-/**
- * 후보안 비교용 정량 KPI 요약 산출
- */
 export interface PlanComparisonMetrics {
   planId: string;
   planName: string;
@@ -725,7 +809,6 @@ export function computePlanMetrics(plan: BusRoutePlan): PlanComparisonMetrics {
   const minRemainingSeats =
     plan.buses.length > 0 ? Math.min(...plan.buses.map((b) => b.remainingSeats)) : 0;
 
-  // 실정원 대비 탑승률(%) 표준편차 (낮을수록 정원 균형이 우수)
   const ratios = plan.buses.map((b) => (b.totalRiders / Math.max(1, b.effectiveCapacity)) * 100);
   const mean = ratios.reduce((a, b) => a + b, 0) / Math.max(1, ratios.length);
   const variance =

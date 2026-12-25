@@ -4,8 +4,8 @@ import type {
   BusConfig,
   LocalRiderMap,
   MapsSnapshot,
+  PersistedSessionMeta,
   RouteSessionKey,
-  RouteSessionState,
   SavedRoutePreset,
   StopInput,
   WorkspaceBackupPayload,
@@ -67,10 +67,6 @@ async function getDb(): Promise<IDBPDatabase<BusRouteDBSchema> | null> {
   }
 }
 
-/**
- * 정류장 목록과 학교 위치 기반 Maps 스냅샷 캐시 키 생성
- * (차량 대수·도착 시각·혼잡 계수 변경 시에도 캐시가 유지되어 무료 Maps 한도를 보호)
- */
 export function buildMapsCacheKey(config: BusConfig, stops: StopInput[]): string {
   const coordsPart = config.schoolCoords
     ? `${config.schoolCoords.lat.toFixed(4)},${config.schoolCoords.lng.toFixed(4)}`
@@ -163,41 +159,63 @@ export function saveApiKey(apiKey: string): void {
       localStorage.removeItem(API_KEY_STORAGE);
     }
   } catch {
-    // ignore storage quota / privacy mode errors
+    // ignore storage quota errors
   }
 }
 
-export type PersistedSessionDraft = Pick<
-  RouteSessionState,
-  'key' | 'label' | 'direction' | 'anchorTime' | 'stops' | 'legOverrides'
->;
+export type PersistedSessionDraft = PersistedSessionMeta;
 
 export interface WorkspaceDraftV2 {
   config: BusConfig;
   sessions: Record<RouteSessionKey, PersistedSessionDraft>;
+  sessionOrder?: RouteSessionKey[];
 }
 
-/**
- * 워크스페이스 초안 로드 (v2 우선, 기존 v1이 있으면 자동 마이그레이션)
- */
+function normalizeSessionRecord(
+  sessions: Record<RouteSessionKey, Partial<PersistedSessionDraft>>
+): Record<RouteSessionKey, PersistedSessionDraft> {
+  const out: Record<RouteSessionKey, PersistedSessionDraft> = {};
+  for (const [k, v] of Object.entries(sessions)) {
+    if (!v || !Array.isArray(v.stops)) continue;
+    out[k] = {
+      key: v.key || k,
+      label: v.label || k,
+      daysLabel: v.daysLabel || '월~금',
+      direction: v.direction ?? (k === 'commute' ? 'to_school' : 'from_school'),
+      anchorTime: v.anchorTime || (k === 'commute' ? '08:30' : '14:00'),
+      stops: v.stops,
+      legOverrides: v.legOverrides ?? {},
+    };
+  }
+  return out;
+}
+
 export function loadWorkspaceDraftV2(): WorkspaceDraftV2 | null {
   try {
     const rawV2 = localStorage.getItem(DRAFT_STATE_V2_STORAGE);
     if (rawV2) {
       const parsed = JSON.parse(rawV2) as Partial<WorkspaceDraftV2>;
       if (parsed.config && parsed.sessions?.commute) {
-        return parsed as WorkspaceDraftV2;
+        const normalized = normalizeSessionRecord(parsed.sessions);
+        return {
+          config: parsed.config,
+          sessions: normalized,
+          sessionOrder:
+            parsed.sessionOrder?.filter((k) => Boolean(normalized[k])) ??
+            Object.keys(normalized),
+        };
       }
     }
 
-    // 기존 v1 초안 호환 마이그레이션
     const rawV1 = localStorage.getItem(DRAFT_STATE_V1_STORAGE);
     if (rawV1) {
       const parsedV1 = JSON.parse(rawV1) as { config?: BusConfig; stops?: StopInput[] };
       if (parsedV1.config && Array.isArray(parsedV1.stops)) {
+        const sessions = buildDefaultSessionsFromCommute(parsedV1.config, parsedV1.stops);
         return {
           config: parsedV1.config,
-          sessions: buildDefaultSessionsFromCommute(parsedV1.config, parsedV1.stops),
+          sessions,
+          sessionOrder: Object.keys(sessions),
         };
       }
     }
@@ -215,9 +233,6 @@ export function saveWorkspaceDraftV2(draft: WorkspaceDraftV2): void {
   }
 }
 
-/**
- * 등교 정류장을 기반으로 등교 / 하교 1차 / 하교 2차 3개 독립 세션 초기값 생성
- */
 export function buildDefaultSessionsFromCommute(
   config: BusConfig,
   commuteStops: StopInput[]
@@ -239,6 +254,7 @@ export function buildDefaultSessionsFromCommute(
     commute: {
       key: 'commute',
       label: '등교',
+      daysLabel: '월~금',
       direction: 'to_school',
       anchorTime: config.targetArrivalTime || '08:30',
       stops: commuteStops,
@@ -247,6 +263,7 @@ export function buildDefaultSessionsFromCommute(
     dismissal1: {
       key: 'dismissal1',
       label: '하교 1차 (저학년)',
+      daysLabel: '월~금',
       direction: 'from_school',
       anchorTime: '13:40',
       stops: reversedForDismissal1,
@@ -255,6 +272,7 @@ export function buildDefaultSessionsFromCommute(
     dismissal2: {
       key: 'dismissal2',
       label: '하교 2차 (고학년/방과후)',
+      daysLabel: '월~금',
       direction: 'from_school',
       anchorTime: '15:20',
       stops: reversedForDismissal2,
@@ -263,41 +281,43 @@ export function buildDefaultSessionsFromCommute(
   };
 }
 
-/**
- * 전체 워크스페이스 JSON 백업 직렬화 (담당자 인수인계 및 PC 이동용)
- */
 export function buildWorkspaceBackupJson(params: {
   config: BusConfig;
   sessions: Record<RouteSessionKey, PersistedSessionDraft>;
+  sessionOrder: RouteSessionKey[];
   localRiderMap: LocalRiderMap;
   includeLocalRiders: boolean;
 }): string {
   const payload: WorkspaceBackupPayload = {
-    version: 2,
+    version: 3,
     exportedAt: new Date().toISOString(),
     includesLocalRiders: params.includeLocalRiders,
     config: params.config,
     sessions: params.sessions,
+    sessionOrder: params.sessionOrder,
     ...(params.includeLocalRiders ? { localRiderMap: params.localRiderMap } : {}),
   };
   return JSON.stringify(payload, null, 2);
 }
 
-/**
- * JSON 백업 파일 복원 파싱
- */
 export function parseWorkspaceBackupJson(rawJson: string): WorkspaceBackupPayload {
   const parsed = JSON.parse(rawJson) as Partial<WorkspaceBackupPayload>;
-  if (parsed.version !== 2 || !parsed.config || !parsed.sessions?.commute) {
-    throw new Error('올바른 BusRoute 백업 JSON 파일(v2)이 아닙니다.');
+  if ((parsed.version !== 2 && parsed.version !== 3) || !parsed.config || !parsed.sessions?.commute) {
+    throw new Error('올바른 BusRoute 백업 JSON 파일(v2/v3)이 아닙니다.');
   }
-  return parsed as WorkspaceBackupPayload;
+  const normalized = normalizeSessionRecord(parsed.sessions);
+  return {
+    version: 3,
+    exportedAt: parsed.exportedAt ?? new Date().toISOString(),
+    includesLocalRiders: Boolean(parsed.includesLocalRiders),
+    config: parsed.config,
+    sessions: normalized,
+    sessionOrder:
+      parsed.sessionOrder?.filter((k) => Boolean(normalized[k])) ?? Object.keys(normalized),
+    localRiderMap: parsed.localRiderMap,
+  };
 }
 
-/**
- * 엑셀/구글시트 복사 붙여넣기(TSV) 또는 CSV 텍스트에서 정류장 목록 일괄 파싱
- * 지원 순서/헤더: 정류장명, 탑승인원, 학교소요(분), 위치참고, 승차메모, 영문명
- */
 export function parseBulkStopsFromText(rawText: string): StopInput[] {
   const trimmed = rawText.trim();
   if (!trimmed) return [];
@@ -311,7 +331,6 @@ export function parseBulkStopsFromText(rawText: string): StopInput[] {
   const rows = parsed.data;
   if (rows.length === 0) return [];
 
-  // 첫 행이 헤더인지 자동 판별
   const firstRowJoined = rows[0].join(' ').toLowerCase();
   const hasHeader =
     firstRowJoined.includes('정류장') ||
@@ -328,7 +347,6 @@ export function parseBulkStopsFromText(rawText: string): StopInput[] {
     const name = clean[0];
     if (!name) return;
 
-    // 2번째 열이 숫자면 인원수, 문자면 위치힌트로 유연 처리
     const col1Num = Number(clean[1]?.replace(/[^\d]/g, ''));
     const col2Num = Number(clean[2]?.replace(/[^\d]/g, ''));
     const col3Num = Number(clean[3]?.replace(/[^\d]/g, ''));
@@ -340,7 +358,6 @@ export function parseBulkStopsFromText(rawText: string): StopInput[] {
     let nameEn = name;
 
     if (clean[1] && Number.isFinite(col1Num) && col1Num > 0 && /^\d+\s*명?$/.test(clean[1])) {
-      // 패턴 A: 정류장명 | 인원 | 학교소요(분) | 위치참고 | 승차메모 | 영문명
       riderCount = Math.min(45, col1Num);
       if (Number.isFinite(col2Num) && col2Num >= 2 && col2Num <= 90) {
         estimatedMinutesToSchool = col2Num;
@@ -349,7 +366,6 @@ export function parseBulkStopsFromText(rawText: string): StopInput[] {
       if (clean[4]) boardingNote = clean[4];
       if (clean[5]) nameEn = clean[5];
     } else {
-      // 패턴 B: 정류장명 | 위치참고 | 인원 | 학교소요(분) | 승차메모
       if (clean[1]) areaHint = clean[1];
       if (Number.isFinite(col2Num) && col2Num > 0) riderCount = Math.min(45, col2Num);
       if (Number.isFinite(col3Num) && col3Num >= 2 && col3Num <= 90) {

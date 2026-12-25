@@ -119,14 +119,16 @@ describe('busRouteHwpxBuilder OWPML 3종 .hwpx 및 일괄 ZIP 검증', () => {
     expect(checklistSection).toContain('□');
     expect(checklistSection).toContain('&lt;통학&amp;안전&gt;');
 
-    // 3. 일괄 ZIP 내 4개 파일(3종 hwpx + csv) 포함 확인
+    // 3. 일괄 ZIP 내 6개 파일(5종 hwpx + csv) 포함 확인
     const outerZip = await JSZip.loadAsync(bundle.bundleZipBytes);
     expect(outerZip.file('1_호차별_운행시간표.hwpx')).not.toBeNull();
     expect(outerZip.file('2_통학버스_가정통신문.hwpx')).not.toBeNull();
     expect(outerZip.file('3_동승안전도우미_탑승체크리스트.hwpx')).not.toBeNull();
-    expect(outerZip.file('4_호차별_탑승명단.csv')).not.toBeNull();
+    expect(outerZip.file('4_호차별_좌석배치도.hwpx')).not.toBeNull();
+    expect(outerZip.file('5_어린이통학버스_안전점검표.hwpx')).not.toBeNull();
+    expect(outerZip.file('6_호차별_탑승명단.csv')).not.toBeNull();
 
-    const csvInside = await outerZip.file('4_호차별_탑승명단.csv')!.async('string');
+    const csvInside = await outerZip.file('6_호차별_탑승명단.csv')!.async('string');
     expect(csvInside).toContain('김민준');
     expect(csvInside).toContain('1호차');
   });

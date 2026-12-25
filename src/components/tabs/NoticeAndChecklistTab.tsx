@@ -1,25 +1,42 @@
 import { useState } from 'react';
 import {
+  Armchair,
+  CloudSnow,
+  Copy,
   Download,
   FileSpreadsheet,
   FileText,
+  FolderArchive,
   Lock,
+  MessageSquareText,
   Package,
   Printer,
+  QrCode,
+  ShieldCheck,
   Sparkles,
 } from 'lucide-react';
+import {
+  formatSchoolMessengerText,
+  formatWeatherEmergencySms,
+} from '../../services/export/noticeTextFormatter';
 import { buildRiderCsvString } from '../../services/export/riderCsvExporter';
+import {
+  buildAnonymousSharePayload,
+  buildAnonymousShareUrl,
+} from '../../services/share/anonymousRouteShare';
 import type {
   BusConfig,
   BusRoutePlan,
   LocalRiderMap,
   ParentNoticeAndManual,
   PlaceCitation,
+  RouteSessionState,
 } from '../../types/busRoute';
 
 interface NoticeAndChecklistTabProps {
   config: BusConfig;
-  sessionLabel: string;
+  session: RouteSessionState;
+  allSessions: RouteSessionState[];
   plan: BusRoutePlan;
   notice: ParentNoticeAndManual;
   localRiderMap: LocalRiderMap;
@@ -28,11 +45,14 @@ interface NoticeAndChecklistTabProps {
   onRunStage3: () => void;
   onUpdateNoticeField: (patch: Partial<ParentNoticeAndManual>) => void;
   onOpenLocalRiderModal: () => void;
+  onOpenSeatMap: () => void;
+  onOpenQrShare: () => void;
 }
 
 export function NoticeAndChecklistTab({
   config,
-  sessionLabel,
+  session,
+  allSessions,
   plan,
   notice,
   localRiderMap,
@@ -41,14 +61,17 @@ export function NoticeAndChecklistTab({
   onRunStage3,
   onUpdateNoticeField,
   onOpenLocalRiderModal,
+  onOpenSeatMap,
+  onOpenQrShare,
 }: NoticeAndChecklistTabProps) {
   const [selectedBusIdx, setSelectedBusIdx] = useState(0);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
 
+  const sessionLabel = `${session.label} (${session.daysLabel})`;
   const isDismissal = plan.direction === 'from_school';
   const safeSchool = config.schoolName.replace(/\s+/g, '_') || '학교';
-  const safeSession = sessionLabel.replace(/[\s/()]+/g, '_');
+  const safeSession = session.label.replace(/[\s/()]+/g, '_');
 
   const exportInput = {
     config,
@@ -57,6 +80,55 @@ export function NoticeAndChecklistTab({
     localRiderMap,
     citations,
     sessionLabel,
+    stops: session.stops,
+  };
+
+  /** 전 차수(등교 + 하교 1·2차 + 커스텀 차수) 통합 가정통신문 + 전체 폴더 ZIP */
+  const handleExportIntegratedAllZip = async () => {
+    setIsExporting(true);
+    setExportStatus(null);
+    try {
+      const { buildIntegratedAllSessionsZip, triggerBrowserDownload } = await import(
+        '../../services/export/busRouteHwpxBuilder'
+      );
+      const bytes = await buildIntegratedAllSessionsZip({
+        config,
+        sessions: allSessions,
+        notice,
+        localRiderMap,
+        citations,
+      });
+      triggerBrowserDownload(
+        bytes,
+        `${safeSchool}_전차수통합_통학배차패키지.zip`,
+        'application/zip'
+      );
+      setExportStatus(
+        `전 차수(${allSessions.length}개 차수) 통합 가정통신문 및 차수별 5종 문서 ZIP을 다운로드했습니다.`
+      );
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleCopyMessengerText = async (mode: 'messenger' | 'weather') => {
+    const shareUrl = buildAnonymousShareUrl(
+      buildAnonymousSharePayload({ config, session, plan, notice, citations })
+    );
+    const text =
+      mode === 'weather'
+        ? formatWeatherEmergencySms({ config, session, plan })
+        : formatSchoolMessengerText({ config, session, plan, notice, shareUrl });
+    try {
+      await navigator.clipboard.writeText(text);
+      setExportStatus(
+        mode === 'weather'
+          ? '기상특보 긴급 지연 학부모 문자(SMS) 템플릿을 클립보드에 복사했습니다.'
+          : '알림장(하이클래스·e알리미) 학부모 안내문 + 모바일 링크를 클립보드에 복사했습니다.'
+      );
+    } catch {
+      setExportStatus('클립보드 복사가 차단되었습니다. 브라우저 권한을 확인해 주세요.');
+    }
   };
 
   /**
@@ -83,7 +155,9 @@ export function NoticeAndChecklistTab({
     }
   };
 
-  const handleExportSingle = async (kind: 'timetable' | 'notice' | 'checklist') => {
+  const handleExportSingle = async (
+    kind: 'timetable' | 'notice' | 'checklist' | 'seatmap' | 'audit'
+  ) => {
     setIsExporting(true);
     setExportStatus(null);
     try {
@@ -91,6 +165,8 @@ export function NoticeAndChecklistTab({
         buildTimetableHwpx,
         buildNoticeHwpx,
         buildChecklistHwpx,
+        buildSeatMapHwpx,
+        buildSafetyAuditHwpx,
         HWPX_MIMETYPE,
         triggerBrowserDownload,
       } = await import('../../services/export/busRouteHwpxBuilder');
@@ -111,7 +187,7 @@ export function NoticeAndChecklistTab({
           HWPX_MIMETYPE
         );
         setExportStatus('2_통학버스_가정통신문.hwpx가 다운로드되었습니다.');
-      } else {
+      } else if (kind === 'checklist') {
         const bytes = await buildChecklistHwpx(exportInput);
         triggerBrowserDownload(
           bytes,
@@ -119,6 +195,22 @@ export function NoticeAndChecklistTab({
           HWPX_MIMETYPE
         );
         setExportStatus('3_동승안전도우미_탑승체크리스트.hwpx가 다운로드되었습니다.');
+      } else if (kind === 'seatmap') {
+        const bytes = await buildSeatMapHwpx(exportInput);
+        triggerBrowserDownload(
+          bytes,
+          `${safeSchool}_${safeSession}_4_호차별_좌석배치도.hwpx`,
+          HWPX_MIMETYPE
+        );
+        setExportStatus('4_호차별_좌석배치도.hwpx가 다운로드되었습니다.');
+      } else {
+        const bytes = await buildSafetyAuditHwpx(exportInput);
+        triggerBrowserDownload(
+          bytes,
+          `${safeSchool}_${safeSession}_5_어린이통학버스_안전점검표.hwpx`,
+          HWPX_MIMETYPE
+        );
+        setExportStatus('5_어린이통학버스_안전점검표.hwpx가 다운로드되었습니다.');
       }
     } finally {
       setIsExporting(false);
@@ -168,12 +260,23 @@ export function NoticeAndChecklistTab({
           <button
             type="button"
             disabled={isExporting}
+            onClick={handleExportIntegratedAllZip}
+            data-testid="export-integrated-zip-btn"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-extrabold text-slate-950 transition hover:bg-amber-300 disabled:opacity-50"
+          >
+            <FolderArchive className="h-4 w-4" aria-hidden="true" />
+            <span>전 차수({allSessions.length}개) 통합 패키지 ZIP</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isExporting}
             onClick={handleExportZip}
             data-testid="export-zip-btn"
             className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-slate-800 disabled:opacity-50"
           >
             <Package className="h-4 w-4 text-amber-400" aria-hidden="true" />
-            <span>배차 3종 .hwpx + CSV 일괄 ZIP</span>
+            <span>현재 차수 5종 .hwpx + CSV ZIP</span>
           </button>
 
           <button
@@ -208,6 +311,26 @@ export function NoticeAndChecklistTab({
 
           <button
             type="button"
+            disabled={isExporting}
+            onClick={() => handleExportSingle('seatmap')}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+          >
+            <Armchair className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>4_좌석배치도.hwpx</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={() => handleExportSingle('audit')}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-blue-300 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-900 hover:bg-blue-100"
+          >
+            <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>5_안전점검표.hwpx</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleExportCsv}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
@@ -223,6 +346,44 @@ export function NoticeAndChecklistTab({
           >
             <Printer className="h-3.5 w-3.5" aria-hidden="true" />
             <span>A4 인쇄</span>
+          </button>
+        </div>
+
+        {/* 학부모 알림장 · 기상 비상문자 · QR · 좌석표 원클릭 도구 */}
+        <div className="mt-2.5 flex flex-wrap gap-2 border-t border-slate-100 pt-2.5">
+          <button
+            type="button"
+            onClick={() => handleCopyMessengerText('messenger')}
+            data-testid="copy-messenger-btn"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100"
+          >
+            <MessageSquareText className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>알림장(하이클래스/e알리미) 복사</span>
+            <Copy className="h-3 w-3" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => handleCopyMessengerText('weather')}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-800 hover:bg-rose-100"
+          >
+            <CloudSnow className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>기상 지연 긴급 문자 복사</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenQrShare}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-50"
+          >
+            <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>학부모 QR 노선 카드</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenSeatMap}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-50"
+          >
+            <Armchair className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>좌석 배치도 미리보기</span>
           </button>
         </div>
 

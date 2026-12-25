@@ -1,7 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Lock, Plus, ShieldCheck, Trash2, Upload, X } from 'lucide-react';
 import { parseLocalRidersFromCsv } from '../services/export/riderCsvExporter';
-import type { LocalRiderMap, LocalRiderRecord, StopInput } from '../types/busRoute';
+import type {
+  LocalRiderMap,
+  LocalRiderRecord,
+  RiderCareTag,
+  StopInput,
+} from '../types/busRoute';
 
 interface LocalRiderModalProps {
   isOpen: boolean;
@@ -29,6 +34,8 @@ export function LocalRiderModal({
   const [gradeClass, setGradeClass] = useState('');
   const [guardianPhone, setGuardianPhone] = useState('');
   const [memo, setMemo] = useState('');
+  const [siblingGroup, setSiblingGroup] = useState('');
+  const [careTags, setCareTags] = useState<RiderCareTag[]>([]);
   const [importNotice, setImportNotice] = useState<string | null>(null);
 
   useEffect(() => {
@@ -96,6 +103,12 @@ export function LocalRiderModal({
     [stops]
   );
 
+  const toggleCareTag = (tag: RiderCareTag) => {
+    setCareTags((prev) =>
+      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
+    );
+  };
+
   const handleAddRider = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedStopId || !studentName.trim()) return;
@@ -106,12 +119,16 @@ export function LocalRiderModal({
       gradeClass: gradeClass.trim(),
       guardianPhone: guardianPhone.trim(),
       memo: memo.trim() || undefined,
+      careTags: careTags.length > 0 ? careTags : undefined,
+      siblingGroup: siblingGroup.trim() || undefined,
     };
     onUpdateStopRiders(selectedStopId, [...currentRiders, nextRecord]);
     setStudentName('');
     setGradeClass('');
     setGuardianPhone('');
     setMemo('');
+    setSiblingGroup('');
+    setCareTags([]);
   };
 
   const handleRemoveRider = (riderId: string) => {
@@ -294,6 +311,35 @@ export function LocalRiderModal({
                       onChange={(e) => setMemo(e.target.value)}
                       className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-500 focus:outline-none sm:col-span-3"
                     />
+                    <input
+                      type="text"
+                      placeholder="형제·자매 그룹명 (예: 김씨남매)"
+                      value={siblingGroup}
+                      onChange={(e) => setSiblingGroup(e.target.value)}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-500 focus:outline-none sm:col-span-5"
+                    />
+                    <div className="flex flex-wrap items-center gap-2 sm:col-span-7">
+                      {(
+                        [
+                          { id: 'motion_sickness', label: '멀미(앞좌석)' },
+                          { id: 'front_seat', label: '앞좌석 배려' },
+                          { id: 'guardian_handoff', label: '보호자 필수인계' },
+                        ] as Array<{ id: RiderCareTag; label: string }>
+                      ).map((tag) => (
+                        <label
+                          key={tag.id}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={careTags.includes(tag.id)}
+                            onChange={() => toggleCareTag(tag.id)}
+                            className="accent-blue-600"
+                          />
+                          <span>{tag.label}</span>
+                        </label>
+                      ))}
+                    </div>
                     <button
                       type="submit"
                       className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 sm:col-span-12"
@@ -326,7 +372,28 @@ export function LocalRiderModal({
                         currentRiders.map((rider) => (
                           <tr key={rider.id} className="hover:bg-slate-50/70">
                             <td className="px-3 py-2 font-semibold text-slate-900">
-                              {rider.studentName}
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span>{rider.studentName}</span>
+                                {rider.siblingGroup && (
+                                  <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                                    {rider.siblingGroup}
+                                  </span>
+                                )}
+                                {rider.careTags?.map((t) => (
+                                  <span
+                                    key={t}
+                                    className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-blue-800"
+                                  >
+                                    {t === 'motion_sickness'
+                                      ? '멀미'
+                                      : t === 'front_seat'
+                                        ? '앞좌석'
+                                        : t === 'guardian_handoff'
+                                          ? '보호자인계'
+                                          : '보조'}
+                                  </span>
+                                ))}
+                              </div>
                             </td>
                             <td className="px-3 py-2 text-slate-700">{rider.gradeClass || '-'}</td>
                             <td className="px-3 py-2 tabular-nums text-slate-700">
