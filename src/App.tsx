@@ -1,23 +1,31 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bus,
   CheckCircle2,
+  Download,
   FileText,
   KeyRound,
   LayoutGrid,
   MapPin,
   RefreshCw,
+  Save,
   ShieldCheck,
   Sparkles,
+  Sunrise,
+  Sunset,
+  Trash2,
+  Upload,
 } from 'lucide-react';
 import { ROUTE_PRESETS } from './data/samplePresets';
 import { useBusRoutePlanner } from './hooks/useBusRoutePlanner';
 import { RouteSetupPanel } from './components/RouteSetupPanel';
 import { LocalRiderModal } from './components/LocalRiderModal';
+import { BulkStopImportModal } from './components/BulkStopImportModal';
 import { BusAllocationBoardTab } from './components/tabs/BusAllocationBoardTab';
 import { StopVerificationTab } from './components/tabs/StopVerificationTab';
 import { NoticeAndChecklistTab } from './components/tabs/NoticeAndChecklistTab';
+import type { RouteSessionKey } from './types/busRoute';
 
 type ActiveTab = 'board' | 'maps' | 'notice';
 
@@ -25,10 +33,82 @@ export default function App() {
   const planner = useBusRoutePlanner();
   const [activeTab, setActiveTab] = useState<ActiveTab>('board');
   const [isRiderModalOpen, setIsRiderModalOpen] = useState(false);
+  const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
   const [showApiKeyInput, setShowApiKeyInput] = useState(false);
+  const [showPresetTools, setShowPresetTools] = useState(false);
+  const [newPresetName, setNewPresetName] = useState('');
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
+  const backupFileRef = useRef<HTMLInputElement>(null);
 
   const isRunningPipeline =
     planner.progress.stage1 === 'running' || planner.progress.stage2 === 'running';
+
+  const handleSavePreset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetName = newPresetName.trim() || `${planner.config.schoolName} 노선`;
+    await planner.saveCurrentAsUserPreset(targetName);
+    setNewPresetName('');
+  };
+
+  const handleExportJsonBackup = async (includeRiders: boolean) => {
+    const json = planner.exportBackupJson(includeRiders);
+    const { triggerBrowserDownload } = await import(
+      './services/export/busRouteHwpxBuilder'
+    );
+    const safeSchool = planner.config.schoolName.replace(/\s+/g, '_') || 'bus_route';
+    triggerBrowserDownload(
+      json,
+      `${safeSchool}_백업_${includeRiders ? '실명포함' : '익명'}.json`,
+      'application/json;charset=utf-8'
+    );
+    setBackupNotice(
+      includeRiders
+        ? '전체 노선 + 로컬 실명 명단 JSON 백업을 다운로드했습니다.'
+        : '익명 노선 설정 JSON 백업을 다운로드했습니다.'
+    );
+  };
+
+  const handleImportJsonBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      planner.importBackupJson(text);
+      setBackupNotice(`"${file.name}" 백업 파일을 성공적으로 복원했습니다.`);
+    } catch (err) {
+      setBackupNotice(
+        `백업 복원 실패: ${err instanceof Error ? err.message : String(err)}`
+      );
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const sessionTabs: Array<{
+    key: RouteSessionKey;
+    label: string;
+    timePrefix: string;
+    icon: React.ReactNode;
+  }> = [
+    {
+      key: 'commute',
+      label: planner.sessions.commute.label,
+      timePrefix: '도착',
+      icon: <Sunrise className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />,
+    },
+    {
+      key: 'dismissal1',
+      label: planner.sessions.dismissal1.label,
+      timePrefix: '출발',
+      icon: <Sunset className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />,
+    },
+    {
+      key: 'dismissal2',
+      label: planner.sessions.dismissal2.label,
+      timePrefix: '출발',
+      icon: <Sunset className="h-3.5 w-3.5 text-indigo-300" aria-hidden="true" />,
+    },
+  ];
 
   return (
     <div className="min-h-screen bg-[#f4f6f9] text-slate-900">
@@ -49,26 +129,52 @@ export default function App() {
                 </span>
               </div>
               <p className="text-[11px] text-slate-300">
-                통학버스·체험학습 정류장별 탑승 시간표 &amp; 실정원 균형 배차 플래너
+                등·하교 통학버스·체험학습 정류장별 시간표 &amp; 실정원 균형 배차 플래너
               </p>
             </div>
           </div>
 
           {/* Controls */}
           <div className="flex flex-wrap items-center gap-2">
-            {/* Preset Selector */}
+            {/* Preset Selector (Built-in + User Saved) */}
             <select
-              aria-label="샘플 노선 프리셋 선택"
+              aria-label="샘플 및 내 학교 노선 프리셋 선택"
               value={planner.selectedPresetId}
               onChange={(e) => planner.applyPreset(e.target.value)}
-              className="rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-100 focus:border-amber-400 focus:outline-none"
+              className="max-w-[260px] rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-100 focus:border-amber-400 focus:outline-none"
             >
-              {ROUTE_PRESETS.map((preset) => (
-                <option key={preset.id} value={preset.id}>
-                  [{preset.badge}] {preset.label}
-                </option>
-              ))}
+              <optgroup label="기본 샘플 프리셋">
+                {ROUTE_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    [{preset.badge}] {preset.label}
+                  </option>
+                ))}
+              </optgroup>
+              {planner.userPresets.length > 0 && (
+                <optgroup label="내 학교 저장 프리셋 (IndexedDB)">
+                  {planner.userPresets.map((up) => (
+                    <option key={up.id} value={up.id}>
+                      ★ {up.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
+
+            {/* Preset Save / JSON Backup Toggle */}
+            <button
+              type="button"
+              onClick={() => setShowPresetTools((v) => !v)}
+              data-testid="toggle-preset-tools-btn"
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                showPresetTools
+                  ? 'border-amber-400 bg-amber-400/20 text-amber-200'
+                  : 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+              }`}
+            >
+              <Save className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>저장·백업</span>
+            </button>
 
             {/* API Key Toggle */}
             <button
@@ -99,7 +205,126 @@ export default function App() {
           </div>
         </div>
 
-        {/* Collapsible API Key Bar */}
+        {/* 등교 / 하교 1차 / 하교 2차 독립 노선 세션 바 */}
+        <div className="border-t border-slate-800 bg-slate-950/60">
+          <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-6">
+            <div
+              role="tablist"
+              aria-label="등교 및 하교 차수 독립 노선 선택"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {sessionTabs.map((item) => {
+                const sess = planner.sessions[item.key];
+                const isSelected = planner.activeSessionKey === item.key;
+                const riderTotal = sess.stops.reduce((s, st) => s + st.riderCount, 0);
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    data-testid={`session-tab-${item.key}`}
+                    onClick={() => planner.switchSession(item.key)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                      isSelected
+                        ? 'bg-white text-slate-950 shadow-xs'
+                        : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800 hover:text-white'
+                    }`}
+                  >
+                    {item.icon}
+                    <span>{item.label}</span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] tabular-nums ${
+                        isSelected
+                          ? 'bg-slate-200 text-slate-800'
+                          : 'bg-slate-900/80 text-slate-400'
+                      }`}
+                    >
+                      {item.timePrefix} {sess.anchorTime} · {riderTotal}명
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <span className="text-[11px] text-slate-400">
+              각 차수(등교·하교 1차·하교 2차)는 정류장·인원·시간표를 독립적으로 관리합니다
+            </span>
+          </div>
+        </div>
+
+        {/* Collapsible Preset Save & JSON Backup Bar */}
+        {showPresetTools && (
+          <div className="border-t border-slate-800 bg-slate-950/95 px-4 py-3 sm:px-6">
+            <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 text-xs">
+              <form onSubmit={handleSavePreset} className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  placeholder={`${planner.config.schoolName} 2026-1학기`}
+                  value={newPresetName}
+                  onChange={(e) => setNewPresetName(e.target.value)}
+                  className="w-56 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1 rounded-lg bg-amber-400 px-3 py-1.5 font-bold text-slate-950 hover:bg-amber-300"
+                >
+                  <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>내 학교 노선 저장</span>
+                </button>
+                {planner.userPresets.some((p) => p.id === planner.selectedPresetId) && (
+                  <button
+                    type="button"
+                    onClick={() => planner.removeUserPresetById(planner.selectedPresetId)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-500/50 bg-rose-500/10 px-2.5 py-1.5 text-rose-200 hover:bg-rose-500/20"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>현재 프리셋 삭제</span>
+                  </button>
+                )}
+              </form>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleExportJsonBackup(false)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 font-semibold text-slate-200 hover:bg-slate-700"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>익명 JSON 백업</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExportJsonBackup(true)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 font-semibold text-emerald-200 hover:bg-emerald-500/25"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>실명 포함 JSON 백업</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => backupFileRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-blue-400/50 bg-blue-500/20 px-2.5 py-1.5 font-semibold text-blue-200 hover:bg-blue-500/30"
+                >
+                  <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>JSON 복원</span>
+                </button>
+                <input
+                  ref={backupFileRef}
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={handleImportJsonBackup}
+                  className="sr-only"
+                />
+              </div>
+
+              {backupNotice && (
+                <p className="w-full text-[11px] font-medium text-amber-300">{backupNotice}</p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Collapsible API Key Bar + Key Connection Test */}
         {showApiKeyInput && (
           <div className="border-t border-slate-800 bg-slate-950/90 px-4 py-3 sm:px-6">
             <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 text-xs">
@@ -115,9 +340,30 @@ export default function App() {
                   onChange={(e) => planner.setApiKey(e.target.value)}
                   className="w-72 max-w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
                 />
+                <button
+                  type="button"
+                  disabled={planner.apiKeyTestResult.status === 'testing'}
+                  onClick={planner.runApiKeyTest}
+                  className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-1.5 font-semibold text-slate-100 hover:bg-slate-700 disabled:opacity-50"
+                >
+                  {planner.apiKeyTestResult.status === 'testing'
+                    ? '테스트 중...'
+                    : '연결 테스트'}
+                </button>
+                {planner.apiKeyTestResult.message && (
+                  <span
+                    className={`rounded-md px-2 py-1 text-[11px] font-semibold ${
+                      planner.apiKeyTestResult.status === 'ok'
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-rose-500/20 text-rose-300'
+                    }`}
+                  >
+                    {planner.apiKeyTestResult.message}
+                  </span>
+                )}
               </div>
               <p className="text-[11px] text-slate-400">
-                키는 브라우저 <code>localStorage</code>에만 저장됩니다. API에는 정류장명과 익명 인원수만 전송됩니다.
+                키는 브라우저 <code>localStorage</code>에만 저장됩니다. 학생 실명·차량번호·기사/도우미 성명은 API로 절대 전송되지 않습니다.
               </p>
             </div>
           </div>
@@ -148,21 +394,25 @@ export default function App() {
 
         {/* 2-Column Workspace Layout (Left ~35% / Right ~65%) */}
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-          {/* Left Panel (35% ≈ 4 cols) */}
+          {/* Left Panel */}
           <div className="lg:col-span-4">
             <RouteSetupPanel
               config={planner.config}
+              activeSession={planner.activeSession}
               stops={planner.stops}
               totalLocalRidersCount={planner.totalLocalRidersCount}
               onUpdateConfig={planner.updateConfig}
+              onUpdateVehicleSpec={planner.updateVehicleSpec}
+              onCloneCommuteToSession={planner.cloneCommuteToCurrentSession}
               onAddStop={planner.addStop}
               onUpdateStop={planner.updateStop}
               onRemoveStop={planner.removeStop}
               onOpenLocalRiderModal={() => setIsRiderModalOpen(true)}
+              onOpenBulkImportModal={() => setIsBulkImportOpen(true)}
             />
           </div>
 
-          {/* Right Workspace (65% ≈ 8 cols) */}
+          {/* Right Workspace */}
           <div className="space-y-4 lg:col-span-8">
             {/* Summary Strip & Candidate Switcher */}
             {planner.activePlan && (
@@ -171,7 +421,9 @@ export default function App() {
                   {/* KPI badges */}
                   <div className="flex flex-wrap items-center gap-2.5 text-xs">
                     <div className="rounded-xl bg-slate-100 px-3 py-1.5">
-                      <span className="text-slate-500">총 탑승 / 총 실정원</span>{' '}
+                      <span className="text-slate-500">
+                        [{planner.activeSession.label}] 총 배정 / 총 실정원
+                      </span>{' '}
                       <strong className="ml-1 tabular-nums text-slate-900">
                         {planner.activePlan.totalRiders} / {planner.activePlan.totalCapacity}석
                       </strong>
@@ -221,7 +473,7 @@ export default function App() {
                       type="button"
                       onClick={planner.rebalanceLocally}
                       className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                      title="현재 정류장과 차량 대수 기준으로 즉시 균형 배차를 재계산합니다"
+                      title="현재 차수의 정류장과 차량 정원 기준으로 즉시 균형 배차를 재계산합니다"
                     >
                       <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>로컬 재균형</span>
@@ -266,16 +518,21 @@ export default function App() {
 
             {/* Active Tab Panel */}
             {planner.activePlan && (
-              <div
-                role="tabpanel"
-                aria-labelledby={`tab-${activeTab}`}
-              >
+              <div role="tabpanel" aria-labelledby={`tab-${activeTab}`}>
                 {activeTab === 'board' && (
                   <BusAllocationBoardTab
                     config={planner.config}
+                    sessionLabel={planner.activeSession.label}
+                    candidatePlans={planner.candidatePlans}
+                    activePlanIndex={planner.activePlanIndex}
                     plan={planner.activePlan}
                     citations={planner.activeCitations}
                     mapsFromCache={planner.mapsFromCache}
+                    canUndo={planner.canUndo}
+                    canRedo={planner.canRedo}
+                    onUndo={planner.undo}
+                    onRedo={planner.redo}
+                    onSelectPlan={planner.setActivePlanIndex}
                     onMoveStop={planner.moveStop}
                   />
                 )}
@@ -286,6 +543,7 @@ export default function App() {
                     plan={planner.activePlan}
                     mapsSnapshot={planner.mapsSnapshot}
                     mapsFromCache={planner.mapsFromCache}
+                    cachedSnapshotsCount={planner.cachedSnapshotsCount}
                     citations={planner.activeCitations}
                     legOverrides={planner.legOverrides}
                     isStage1Running={planner.progress.stage1 === 'running'}
@@ -299,6 +557,7 @@ export default function App() {
                 {activeTab === 'notice' && (
                   <NoticeAndChecklistTab
                     config={planner.config}
+                    sessionLabel={planner.activeSession.label}
                     plan={planner.activePlan}
                     notice={planner.notice}
                     localRiderMap={planner.localRiderMap}
@@ -324,6 +583,14 @@ export default function App() {
         onUpdateStopRiders={planner.updateLocalRidersForStop}
         onBulkMergeRiders={planner.bulkMergeLocalRiders}
         onClearAll={planner.clearAllLocalRiders}
+      />
+
+      {/* Bulk Excel/CSV Paste Modal */}
+      <BulkStopImportModal
+        isOpen={isBulkImportOpen}
+        sessionLabel={planner.activeSession.label}
+        onClose={() => setIsBulkImportOpen(false)}
+        onImport={planner.bulkImportStops}
       />
     </div>
   );

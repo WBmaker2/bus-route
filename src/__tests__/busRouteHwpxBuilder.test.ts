@@ -39,6 +39,19 @@ describe('busRouteHwpxBuilder OWPML 3종 .hwpx 및 일괄 ZIP 검증', () => {
     const config = {
       ...preset.config,
       schoolName: '한빛초 <통학&안전>',
+      vehicles: [
+        {
+          busNumber: 1,
+          label: '1호차',
+          seatCapacity: 45,
+          escortSeats: 1,
+          plateNumber: '72어1234',
+          driverName: '김운전',
+          escortName: '박도우미',
+        },
+        { busNumber: 2, label: '2호차', seatCapacity: 45, escortSeats: 1 },
+        { busNumber: 3, label: '3호차', seatCapacity: 45, escortSeats: 1 },
+      ],
     };
     const plans = generateLocalCandidatePlans(preset.stops, config, {});
     const plan = plans[0];
@@ -98,6 +111,10 @@ describe('busRouteHwpxBuilder OWPML 3종 .hwpx 및 일괄 ZIP 검증', () => {
       .async('string');
     expect(checklistSection).toContain('김민준');
     expect(checklistSection).toContain('010-1234-0001');
+    expect(checklistSection).toContain('72어1234');
+    expect(checklistSection).toContain('김운전');
+    expect(checklistSection).toContain('박도우미');
+    expect(checklistSection).toContain('하차확인장치');
     expect(checklistSection).toContain('pageBreak="1"');
     expect(checklistSection).toContain('□');
     expect(checklistSection).toContain('&lt;통학&amp;안전&gt;');

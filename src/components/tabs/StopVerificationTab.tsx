@@ -1,4 +1,4 @@
-import { MapPinned, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
+import { Database, MapPinned, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import type {
   BusConfig,
   BusRoutePlan,
@@ -14,12 +14,17 @@ interface StopVerificationTabProps {
   plan: BusRoutePlan;
   mapsSnapshot: MapsSnapshot | null;
   mapsFromCache: boolean;
+  cachedSnapshotsCount: number;
   citations: PlaceCitation[];
   legOverrides: LegDurationOverrides;
   isStage1Running: boolean;
   onRunStage1: (forceRefresh?: boolean) => void;
   onClearMapsCache: () => void;
-  onSetLegOverride: (fromStopId: string, toStopId: string | 'SCHOOL', minutes: number) => void;
+  onSetLegOverride: (
+    fromId: string | 'SCHOOL',
+    toId: string | 'SCHOOL',
+    minutes: number
+  ) => void;
   onResetLegOverrides: () => void;
 }
 
@@ -28,6 +33,7 @@ export function StopVerificationTab({
   plan,
   mapsSnapshot,
   mapsFromCache,
+  cachedSnapshotsCount,
   citations,
   legOverrides,
   isStage1Running,
@@ -37,6 +43,7 @@ export function StopVerificationTab({
   onResetLegOverrides,
 }: StopVerificationTabProps) {
   const overrideCount = Object.keys(legOverrides).length;
+  const isDismissal = plan.direction === 'from_school';
 
   return (
     <div className="space-y-4">
@@ -53,6 +60,10 @@ export function StopVerificationTab({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700">
+              <Database className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+              캐시 {cachedSnapshotsCount}건
+            </span>
             <button
               type="button"
               disabled={isStage1Running}
@@ -72,7 +83,7 @@ export function StopVerificationTab({
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               <span>강제 재조회</span>
             </button>
-            {mapsSnapshot && (
+            {(mapsSnapshot || cachedSnapshotsCount > 0) && (
               <button
                 type="button"
                 onClick={onClearMapsCache}
@@ -131,22 +142,43 @@ export function StopVerificationTab({
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
                 <th scope="col" className="px-3 py-2.5 font-semibold">호차</th>
-                <th scope="col" className="px-3 py-2.5 font-semibold">출발 정류장 → 다음 지점</th>
+                <th scope="col" className="px-3 py-2.5 font-semibold">구간 (출발 → 도착)</th>
                 <th scope="col" className="px-3 py-2.5 text-center font-semibold">기본 주행(분)</th>
                 <th scope="col" className="px-3 py-2.5 text-center font-semibold">
                   혼잡 반영({config.trafficFactor.toFixed(1)}x)
                 </th>
-                <th scope="col" className="px-3 py-2.5 text-center font-semibold">탑승 시각</th>
+                <th scope="col" className="px-3 py-2.5 text-center font-semibold">
+                  {isDismissal ? '하차 도착' : '탑승 시각'}
+                </th>
                 <th scope="col" className="px-3 py-2.5 text-center font-semibold">출발 시각</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {plan.buses.flatMap((bus) =>
                 bus.stops.map((stop, idx) => {
-                  const nextStop = bus.stops[idx + 1];
-                  const nextId: string | 'SCHOOL' = nextStop ? nextStop.stopId : 'SCHOOL';
-                  const nextLabel = nextStop ? nextStop.stopName : `${config.schoolName} (학교)`;
-                  const key = makeLegKey(stop.stopId, nextId);
+                  const fromId: string | 'SCHOOL' = isDismissal
+                    ? idx === 0
+                      ? 'SCHOOL'
+                      : bus.stops[idx - 1].stopId
+                    : stop.stopId;
+                  const toId: string | 'SCHOOL' = isDismissal
+                    ? stop.stopId
+                    : idx === bus.stops.length - 1
+                      ? 'SCHOOL'
+                      : bus.stops[idx + 1].stopId;
+
+                  const fromLabel = isDismissal
+                    ? idx === 0
+                      ? `${config.schoolName} (학교)`
+                      : bus.stops[idx - 1].stopName
+                    : stop.stopName;
+                  const toLabel = isDismissal
+                    ? stop.stopName
+                    : idx === bus.stops.length - 1
+                      ? `${config.schoolName} (학교)`
+                      : bus.stops[idx + 1].stopName;
+
+                  const key = makeLegKey(fromId, toId);
                   const isOverridden = legOverrides[key] !== undefined;
 
                   return (
@@ -156,9 +188,9 @@ export function StopVerificationTab({
                     >
                       <td className="px-3 py-2 font-bold text-slate-800">{bus.busLabel}</td>
                       <td className="px-3 py-2 text-slate-700">
-                        <span className="font-semibold text-slate-900">{stop.stopName}</span>
+                        <span className="font-semibold text-slate-900">{fromLabel}</span>
                         <span className="mx-1.5 text-slate-400">→</span>
-                        <span>{nextLabel}</span>
+                        <span>{toLabel}</span>
                       </td>
                       <td className="px-3 py-2 text-center">
                         <input
@@ -166,11 +198,11 @@ export function StopVerificationTab({
                           min={1}
                           max={90}
                           value={stop.baseLegMinutes}
-                          aria-label={`${stop.stopName}에서 ${nextLabel}까지 기본 주행 시간(분)`}
+                          aria-label={`${fromLabel}에서 ${toLabel}까지 기본 주행 시간(분)`}
                           onChange={(e) =>
                             onSetLegOverride(
-                              stop.stopId,
-                              nextId,
+                              fromId,
+                              toId,
                               Math.max(1, Number(e.target.value) || 1)
                             )
                           }

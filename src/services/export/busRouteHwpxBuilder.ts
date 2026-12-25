@@ -53,6 +53,7 @@ export interface HwpxExportInput {
   notice: ParentNoticeAndManual;
   localRiderMap: LocalRiderMap;
   citations: PlaceCitation[];
+  sessionLabel?: string;
 }
 
 export async function buildTimetableHwpx(input: HwpxExportInput): Promise<Uint8Array> {
@@ -60,9 +61,10 @@ export async function buildTimetableHwpx(input: HwpxExportInput): Promise<Uint8A
     config: input.config,
     plan: input.plan,
     citations: input.citations,
+    sessionLabel: input.sessionLabel,
   });
   return packHwpxPackage({
-    title: `${input.config.schoolName} 호차별 운행 시간표`,
+    title: `${input.config.schoolName} [${input.sessionLabel || '등교'}] 호차별 운행 시간표`,
     sectionXml,
     previewText,
   });
@@ -74,6 +76,7 @@ export async function buildNoticeHwpx(input: HwpxExportInput): Promise<Uint8Arra
     plan: input.plan,
     notice: input.notice,
     citations: input.citations,
+    sessionLabel: input.sessionLabel,
   });
   return packHwpxPackage({
     title: input.notice.documentTitle,
@@ -88,9 +91,10 @@ export async function buildChecklistHwpx(input: HwpxExportInput): Promise<Uint8A
     plan: input.plan,
     localRiderMap: input.localRiderMap,
     notice: input.notice,
+    sessionLabel: input.sessionLabel,
   });
   return packHwpxPackage({
-    title: `${input.config.schoolName} 동승 안전도우미 탑승 체크리스트`,
+    title: `${input.config.schoolName} [${input.sessionLabel || '등교'}] 동승 안전도우미 탑승 체크리스트`,
     sectionXml,
     previewText,
   });
@@ -150,7 +154,9 @@ export function triggerBrowserDownload(
   const blobPart: BlobPart =
     typeof bytes === 'string'
       ? bytes
-      : new Uint8Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+      : new Uint8Array(
+          bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+        );
   const blob = new Blob([blobPart], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');

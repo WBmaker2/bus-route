@@ -2,7 +2,10 @@ node_modules
 dist
 dist-ssr
 *.local
+*.tsbuildinfo
 .DS_Store
 .env
 .env.*
 coverage
+playwright-report
+test-results

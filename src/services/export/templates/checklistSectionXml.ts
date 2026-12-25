@@ -8,22 +8,23 @@ import { buildParagraph, buildTable, wrapSectionDocument, type TableCellSpec } f
 
 /**
  * 3_동승안전도우미_탑승체크리스트.hwpx 섹션 빌더
- * - 브라우저 로컬 LocalRiderMap 실명·연락처를 로컬에서만 재결합 (API 미전송)
- * - 호차당 1페이지(pageBreak="1")로 구성, 월/화/수/목/금 출석 체크 칸 + 비상연락망 표
+ * - 브라우저 로컬 LocalRiderMap 실명·연락처 및 로컬 차량번호·운전원·동승자 성명을 로컬에서만 재결합 (Zero-PII)
+ * - 호차당 1페이지(pageBreak="1")로 구성, 월/화/수/목/금 출석 체크 칸 + 하차확인장치 점검 서명란
  */
 export function buildChecklistSectionXml(params: {
   config: BusConfig;
   plan: BusRoutePlan;
   localRiderMap: LocalRiderMap;
   notice: ParentNoticeAndManual;
+  sessionLabel?: string;
 }): { sectionXml: string; previewText: string } {
-  const { config, plan, localRiderMap, notice } = params;
+  const { config, plan, localRiderMap, notice, sessionLabel = '등교' } = params;
   const blocks: string[] = [];
   const previewLines: string[] = [];
 
   plan.buses.forEach((bus, busIdx) => {
     const isNewPage = busIdx > 0;
-    const title = `[${bus.busLabel}] 동승 안전도우미 탑승 출석 체크리스트`;
+    const title = `[${bus.busLabel} · ${sessionLabel}] 동승 안전도우미 탑승 출석 체크리스트`;
     previewLines.push(title);
 
     blocks.push(
@@ -35,13 +36,13 @@ export function buildChecklistSectionXml(params: {
     );
     blocks.push(
       buildParagraph(
-        `${config.schoolName} | 탑승 예정: ${bus.totalRiders}명 (실정원 ${bus.effectiveCapacity}석, 잔여 ${bus.remainingSeats}석) | 운행: ${bus.firstBoardingTime} ~ ${bus.schoolArrivalTime} | 학교 비상연락: ${config.emergencyContact || '학교 행정실'}`,
+        `${config.schoolName} | ${bus.seatCapacity}인승 (실정원 ${bus.effectiveCapacity}석 · 배정 ${bus.totalRiders}명 · 잔여 ${bus.remainingSeats}석) | 운행: ${bus.firstBoardingTime} ~ ${bus.schoolArrivalTime} | 비상연락: ${config.emergencyContact || '학교 행정실'}`,
         { paraPrIDRef: 1, charPrIDRef: 5 }
       )
     );
     blocks.push(
       buildParagraph(
-        '운행 주간: 202__년 __월 __일 ~ __월 __일  |  동승 안전도우미 성명: ____________ (인)  |  운전원: ____________',
+        `운행 주간: 202__년 __월 __일 ~ __월 __일  |  차량번호: ${bus.plateNumber || '__________'}  |  동승 안전도우미: ${bus.escortName || '________'} (인)  |  운전원: ${bus.driverName || '________'}`,
         { paraPrIDRef: 0, charPrIDRef: 0 }
       )
     );
@@ -69,7 +70,10 @@ export function buildChecklistSectionXml(params: {
         const rider = registeredRiders[i];
         rows.push([
           {
-            text: i === 0 ? `${stop.stopName}\n(${stop.boardingTime})` : `〃 (${stop.boardingTime})`,
+            text:
+              i === 0
+                ? `${stop.stopName}\n(${stop.boardingTime})`
+                : `〃 (${stop.boardingTime})`,
             align: 'left',
           },
           { text: rider?.gradeClass || '-', align: 'center' },
@@ -113,7 +117,7 @@ export function buildChecklistSectionXml(params: {
     );
 
     blocks.push(
-      buildParagraph('■ 동승 안전도우미 일일 필수 점검 사항', {
+      buildParagraph('■ 동승 안전도우미 일일 필수 점검 및 하차확인장치 작동 확인', {
         paraPrIDRef: 0,
         charPrIDRef: 2,
       })
@@ -121,6 +125,12 @@ export function buildChecklistSectionXml(params: {
     notice.escortChecklistGuide.forEach((item) => {
       blocks.push(buildParagraph(`□ ${item}`, { paraPrIDRef: 0, charPrIDRef: 4 }));
     });
+    blocks.push(
+      buildParagraph(
+        '하차확인장치(맨 뒷좌석 잔류 인원 최종 확인):  월 □   화 □   수 □   목 □   금 □',
+        { paraPrIDRef: 0, charPrIDRef: 3 }
+      )
+    );
     blocks.push(
       buildParagraph(
         `※ 비상 연락망: ${config.emergencyContact || '학교 행정실'} | 하차 후 차량 맨 뒷좌석 잔류 인원 확인 및 하차확인장치 작동 필수`,

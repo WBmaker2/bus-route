@@ -1,7 +1,11 @@
 import { useState } from 'react';
 import {
   Bus,
+  ChevronDown,
+  ChevronUp,
+  ClipboardPaste,
   Clock,
+  Copy,
   Gauge,
   Lock,
   MapPin,
@@ -10,46 +14,68 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import { getEffectiveCapacity } from '../services/verifier/routeVerifier';
-import type { BusConfig, OperationMode, StopInput } from '../types/busRoute';
+import {
+  getEffectiveCapacity,
+  resolveBusVehicles,
+} from '../services/verifier/routeVerifier';
+import type {
+  BusConfig,
+  BusVehicleSpec,
+  OperationMode,
+  RouteSessionState,
+  StopInput,
+} from '../types/busRoute';
 
 interface RouteSetupPanelProps {
   config: BusConfig;
+  activeSession: RouteSessionState;
   stops: StopInput[];
   totalLocalRidersCount: number;
   onUpdateConfig: (patch: Partial<BusConfig>) => void;
+  onUpdateVehicleSpec: (busNumber: number, patch: Partial<BusVehicleSpec>) => void;
+  onCloneCommuteToSession: () => void;
   onAddStop: (stop: Omit<StopInput, 'id'>) => void;
   onUpdateStop: (stopId: string, patch: Partial<StopInput>) => void;
   onRemoveStop: (stopId: string) => void;
   onOpenLocalRiderModal: () => void;
+  onOpenBulkImportModal: () => void;
 }
 
 const MODE_OPTIONS: Array<{ value: OperationMode; label: string }> = [
   { value: 'commute', label: '등교 통학버스' },
-  { value: 'afterschool', label: '방과후·늘봄 셔틀' },
-  { value: 'fieldtrip', label: '체험학습 차량' },
+  { value: 'afterschool', label: '방과후·늘봄' },
+  { value: 'fieldtrip', label: '체험학습' },
 ];
 
 export function RouteSetupPanel({
   config,
+  activeSession,
   stops,
   totalLocalRidersCount,
   onUpdateConfig,
+  onUpdateVehicleSpec,
+  onCloneCommuteToSession,
   onAddStop,
   onUpdateStop,
   onRemoveStop,
   onOpenLocalRiderModal,
+  onOpenBulkImportModal,
 }: RouteSetupPanelProps) {
   const [newStopName, setNewStopName] = useState('');
   const [newStopNameEn, setNewStopNameEn] = useState('');
   const [newStopArea, setNewStopArea] = useState('');
   const [newStopRiders, setNewStopRiders] = useState(8);
   const [newStopMinutes, setNewStopMinutes] = useState(12);
+  const [showFleetEditor, setShowFleetEditor] = useState(false);
 
-  const effectiveCap = getEffectiveCapacity(config);
+  const vehicles = resolveBusVehicles(config);
+  const totalEffectiveCap = vehicles.reduce(
+    (sum, v) => sum + getEffectiveCapacity(v),
+    0
+  );
   const totalRiders = stops.reduce((sum, s) => sum + s.riderCount, 0);
-  const totalEffectiveCap = effectiveCap * config.busCount;
   const capacityShortfall = totalRiders > totalEffectiveCap;
+  const isDismissal = activeSession.direction === 'from_school';
 
   const handleAddStop = (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,7 +101,7 @@ export function RouteSetupPanel({
     <aside className="no-print flex flex-col gap-4" aria-label="노선 및 차량 조건 설정">
       {/* 1. 학교 및 차량 조건 카드 */}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-        <div className="mb-3 flex items-center justify-between">
+        <div className="mb-3 flex items-center justify-between gap-2">
           <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
             <Bus className="h-4 w-4 text-amber-600" aria-hidden="true" />
             <span>학교 위치 · 차량 배차 조건</span>
@@ -153,68 +179,176 @@ export function RouteSetupPanel({
           </label>
         </div>
 
-        {/* 차량 수 / 총 정원 / 동승자 좌석 / 실정원 표시 */}
-        <div className="mt-3 grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
-          <label className="flex flex-col gap-1">
-            <span className="font-semibold text-slate-600">차량 대수</span>
-            <input
-              type="number"
-              min={1}
-              max={15}
-              value={config.busCount}
-              onChange={(e) =>
-                onUpdateConfig({ busCount: Math.max(1, Number(e.target.value) || 1) })
-              }
-              className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-center font-bold tabular-nums text-slate-900"
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="font-semibold text-slate-600">차량 총정원</span>
-            <input
-              type="number"
-              min={12}
-              max={60}
-              value={config.seatCapacity}
-              onChange={(e) =>
-                onUpdateConfig({
-                  seatCapacity: Math.max(12, Number(e.target.value) || 45),
-                })
-              }
-              className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-center font-bold tabular-nums text-slate-900"
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="font-semibold text-slate-600">동승자 좌석</span>
-            <input
-              type="number"
-              min={0}
-              max={5}
-              value={config.escortSeats}
-              onChange={(e) =>
-                onUpdateConfig({
-                  escortSeats: Math.max(0, Math.min(5, Number(e.target.value) || 0)),
-                })
-              }
-              className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-center font-bold tabular-nums text-slate-900"
-            />
-          </label>
+        {/* 차량 수 / 기본 총정원 / 동승자 좌석 / 이종 차량 편집 아코디언 */}
+        <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+          <div className="grid grid-cols-3 gap-2">
+            <label className="flex flex-col gap-1">
+              <span className="font-semibold text-slate-600">차량 대수</span>
+              <input
+                type="number"
+                min={1}
+                max={15}
+                value={config.busCount}
+                onChange={(e) =>
+                  onUpdateConfig({ busCount: Math.max(1, Number(e.target.value) || 1) })
+                }
+                className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-center font-bold tabular-nums text-slate-900"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="font-semibold text-slate-600">기본 총정원</span>
+              <input
+                type="number"
+                min={12}
+                max={60}
+                value={config.seatCapacity}
+                onChange={(e) =>
+                  onUpdateConfig({
+                    seatCapacity: Math.max(12, Number(e.target.value) || 45),
+                  })
+                }
+                className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-center font-bold tabular-nums text-slate-900"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="font-semibold text-slate-600">동승자 좌석</span>
+              <input
+                type="number"
+                min={0}
+                max={5}
+                value={config.escortSeats}
+                onChange={(e) =>
+                  onUpdateConfig({
+                    escortSeats: Math.max(0, Math.min(5, Number(e.target.value) || 0)),
+                  })
+                }
+                className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-center font-bold tabular-nums text-slate-900"
+              />
+            </label>
+          </div>
 
-          <div className="col-span-3 mt-1 flex items-center justify-between border-t border-slate-200 pt-2 text-[11px]">
+          <div className="mt-2.5 flex items-center justify-between border-t border-slate-200 pt-2 text-[11px]">
             <span className="text-slate-600">
-              차량당 <strong>실정원</strong> (안전도우미 {config.escortSeats}석 차감):
+              전체 <strong>실정원</strong> 합계 ({vehicles.length}대):
             </span>
             <span className="rounded-full bg-amber-100 px-2.5 py-0.5 font-bold tabular-nums text-amber-900">
-              {effectiveCap}석 / 대 (전체 {totalEffectiveCap}석)
+              총 {totalEffectiveCap}석
             </span>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setShowFleetEditor((v) => !v)}
+            data-testid="toggle-fleet-editor-btn"
+            className="mt-2 flex w-full items-center justify-between rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+          >
+            <span>호차별 이종 정원 (45/35/25인승) · 차량번호·기사/도우미 설정</span>
+            {showFleetEditor ? (
+              <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+          </button>
+
+          {showFleetEditor && (
+            <div className="mt-2 space-y-2 border-t border-slate-200 pt-2">
+              <p className="text-[10px] text-emerald-700">
+                ※ 차량번호·운전원·동승자 성명은 브라우저 로컬 전용이며 API로 전송되지 않습니다.
+              </p>
+              {vehicles.map((v) => (
+                <div
+                  key={v.busNumber}
+                  className="rounded-lg border border-slate-200 bg-white p-2 text-[11px]"
+                >
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <input
+                      type="text"
+                      value={v.label}
+                      aria-label={`${v.busNumber}호차 표시 이름`}
+                      onChange={(e) =>
+                        onUpdateVehicleSpec(v.busNumber, { label: e.target.value })
+                      }
+                      className="w-28 rounded border border-slate-200 px-1.5 py-0.5 font-bold text-slate-900"
+                    />
+                    <div className="flex items-center gap-1.5">
+                      <label className="flex items-center gap-1">
+                        <span className="text-slate-500">정원</span>
+                        <input
+                          type="number"
+                          min={12}
+                          max={60}
+                          value={v.seatCapacity}
+                          aria-label={`${v.busNumber}호차 총정원`}
+                          onChange={(e) =>
+                            onUpdateVehicleSpec(v.busNumber, {
+                              seatCapacity: Math.max(12, Number(e.target.value) || 25),
+                            })
+                          }
+                          className="w-12 rounded border border-slate-300 px-1 py-0.5 text-center font-bold tabular-nums"
+                        />
+                      </label>
+                      <label className="flex items-center gap-1">
+                        <span className="text-slate-500">동승</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={5}
+                          value={v.escortSeats}
+                          aria-label={`${v.busNumber}호차 동승자석`}
+                          onChange={(e) =>
+                            onUpdateVehicleSpec(v.busNumber, {
+                              escortSeats: Math.max(0, Number(e.target.value) || 0),
+                            })
+                          }
+                          className="w-10 rounded border border-slate-300 px-1 py-0.5 text-center font-bold tabular-nums"
+                        />
+                      </label>
+                      <span className="rounded bg-amber-50 px-1.5 py-0.5 font-bold tabular-nums text-amber-800">
+                        실{getEffectiveCapacity(v)}석
+                      </span>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <input
+                      type="text"
+                      placeholder="차량번호 (예: 72어1234)"
+                      value={v.plateNumber ?? ''}
+                      onChange={(e) =>
+                        onUpdateVehicleSpec(v.busNumber, { plateNumber: e.target.value })
+                      }
+                      className="rounded border border-slate-200 px-1.5 py-1 text-[11px]"
+                    />
+                    <input
+                      type="text"
+                      placeholder="운전원 성명"
+                      value={v.driverName ?? ''}
+                      onChange={(e) =>
+                        onUpdateVehicleSpec(v.busNumber, { driverName: e.target.value })
+                      }
+                      className="rounded border border-slate-200 px-1.5 py-1 text-[11px]"
+                    />
+                    <input
+                      type="text"
+                      placeholder="동승도우미 성명"
+                      value={v.escortName ?? ''}
+                      onChange={(e) =>
+                        onUpdateVehicleSpec(v.busNumber, { escortName: e.target.value })
+                      }
+                      className="rounded border border-slate-200 px-1.5 py-1 text-[11px]"
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
-        {/* 도착 시각 / 승차 대기 / 최장 탑승 경고 */}
+        {/* 기준 시각 (등교: 목표 도착 / 하교: 학교 출발) + 승차 대기 + 경고 기준 */}
         <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
           <label className="flex flex-col gap-1">
             <span className="flex items-center gap-1 font-semibold text-slate-600">
               <Clock className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
-              목표 도착
+              {isDismissal ? '학교 출발' : '목표 도착'}
             </span>
             <input
               type="time"
@@ -224,7 +358,9 @@ export function RouteSetupPanel({
             />
           </label>
           <label className="flex flex-col gap-1">
-            <span className="font-semibold text-slate-600">승차 대기(분)</span>
+            <span className="font-semibold text-slate-600">
+              {isDismissal ? '하차 대기(분)' : '승차 대기(분)'}
+            </span>
             <input
               type="number"
               min={0}
@@ -255,7 +391,7 @@ export function RouteSetupPanel({
           </label>
         </div>
 
-        {/* 출근 시간 혼잡 계수 슬라이더 */}
+        {/* 도로 혼잡 계수 슬라이더 */}
         <div className="mt-3 rounded-xl border border-blue-100 bg-blue-50/70 p-3">
           <div className="mb-1.5 flex items-center justify-between text-xs">
             <label
@@ -263,7 +399,7 @@ export function RouteSetupPanel({
               className="flex items-center gap-1.5 font-bold text-blue-950"
             >
               <Gauge className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
-              <span>등교 시간대 도로 혼잡 계수</span>
+              <span>도로 혼잡 계수 ({activeSession.label})</span>
             </label>
             <span
               className="rounded-md bg-blue-600 px-2 py-0.5 font-bold tabular-nums text-white"
@@ -286,8 +422,8 @@ export function RouteSetupPanel({
           />
           <div className="mt-1 flex justify-between text-[10px] font-medium text-blue-800/80">
             <span>1.0x 원활</span>
-            <span>1.2x 보통 등교</span>
-            <span>1.5x 우천·혼잡</span>
+            <span>1.2x 보통 혼잡</span>
+            <span>1.5x 우천·정체</span>
           </div>
         </div>
 
@@ -330,10 +466,10 @@ export function RouteSetupPanel({
 
       {/* 3. 정류장 목록 & 인원수 입력 */}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-        <div className="mb-3 flex items-center justify-between">
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
           <h2 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
             <MapPin className="h-4 w-4 text-blue-600" aria-hidden="true" />
-            <span>정류장 목록 &amp; 익명 탑승 인원</span>
+            <span>[{activeSession.label}] 정류장 &amp; 인원</span>
           </h2>
           <span
             className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums ${
@@ -347,18 +483,42 @@ export function RouteSetupPanel({
           </span>
         </div>
 
+        {/* 일괄 붙여넣기 & 등교 역순 복제 툴바 */}
+        <div className="mb-3 flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={onOpenBulkImportModal}
+            data-testid="open-bulk-import-btn"
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/70 px-2.5 py-1.5 text-[11px] font-bold text-blue-800 hover:bg-blue-100"
+          >
+            <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>엑셀/CSV 붙여넣기</span>
+          </button>
+          {isDismissal && (
+            <button
+              type="button"
+              onClick={onCloneCommuteToSession}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+              title="등교 세션의 정류장 목록을 역순으로 복제합니다"
+            >
+              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>등교 역순 복제</span>
+            </button>
+          )}
+        </div>
+
         {capacityShortfall && (
           <div className="mb-3 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
             <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
             <span>
               총 탑승 인원({totalRiders}명)이 전체 실정원({totalEffectiveCap}석)을{' '}
-              <strong>{totalRiders - totalEffectiveCap}명 초과</strong>합니다. 차량 대수를 늘려주세요.
+              <strong>{totalRiders - totalEffectiveCap}명 초과</strong>합니다. 차량 대수 또는 호차별 정원을 조정하세요.
             </span>
           </div>
         )}
 
         {/* 정류장 리스트 */}
-        <div className="max-h-[340px] space-y-2 overflow-y-auto pr-1">
+        <div className="max-h-[320px] space-y-2 overflow-y-auto pr-1">
           {stops.map((stop, index) => (
             <div
               key={stop.id}
@@ -403,14 +563,14 @@ export function RouteSetupPanel({
               <div className="mt-1.5 flex items-center justify-between gap-2 pl-7 text-[11px] text-slate-500">
                 <span className="truncate">{stop.areaHint}</span>
                 <span className="shrink-0 tabular-nums text-slate-600">
-                  학교까지 약 {stop.estimatedMinutesToSchool}분
+                  학교 ↔ 약 {stop.estimatedMinutesToSchool}분
                 </span>
               </div>
             </div>
           ))}
         </div>
 
-        {/* 정류장 추가 폼 */}
+        {/* 정류장 개별 추가 폼 */}
         <form
           onSubmit={handleAddStop}
           className="mt-3 space-y-2 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-3 text-xs"

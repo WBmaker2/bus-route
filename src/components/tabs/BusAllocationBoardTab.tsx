@@ -1,38 +1,69 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
   ArrowRight,
   ArrowUp,
+  BarChart3,
   Bus,
   CheckCircle2,
   Clock,
   Code2,
+  ExternalLink,
   GripVertical,
+  Map,
+  Redo2,
   School,
+  Undo2,
   Users,
 } from 'lucide-react';
+import { buildBusGoogleMapsDirectionsUrl } from '../../services/maps/googleMapsDeepLink';
+import { computePlanMetrics } from '../../services/verifier/routeVerifier';
 import type { BusConfig, BusRoutePlan, PlaceCitation } from '../../types/busRoute';
+import { BusRouteSvgTimeline } from '../BusRouteSvgTimeline';
 import { MapsAttributionBlock } from '../MapsAttributionBlock';
 
 interface BusAllocationBoardTabProps {
   config: BusConfig;
+  sessionLabel: string;
+  candidatePlans: BusRoutePlan[];
+  activePlanIndex: number;
   plan: BusRoutePlan;
   citations: PlaceCitation[];
   mapsFromCache: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
+  onSelectPlan: (idx: number) => void;
   onMoveStop: (stopId: string, targetBusNumber: number, targetIndex?: number) => void;
 }
 
 export function BusAllocationBoardTab({
   config,
+  sessionLabel,
+  candidatePlans,
+  activePlanIndex,
   plan,
   citations,
   mapsFromCache,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
+  onSelectPlan,
   onMoveStop,
 }: BusAllocationBoardTabProps) {
   const [draggingStopId, setDraggingStopId] = useState<string | null>(null);
   const [dragOverBus, setDragOverBus] = useState<number | null>(null);
   const [showPythonLog, setShowPythonLog] = useState(false);
+  const [showCompareTable, setShowCompareTable] = useState(false);
+
+  const isDismissal = plan.direction === 'from_school';
+  const metricsList = useMemo(
+    () => candidatePlans.map((p) => computePlanMetrics(p)),
+    [candidatePlans]
+  );
 
   const handleDragStart = (e: React.DragEvent, stopId: string) => {
     setDraggingStopId(stopId);
@@ -72,16 +103,122 @@ export function BusAllocationBoardTab({
 
   return (
     <div className="space-y-4">
-      {/* 안내 배너 */}
+      {/* 상단 안내 + Undo/Redo + 후보안 비교 토글 바 */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
-        <span>
-          정류장 카드를 <strong>다른 호차로 드래그</strong>하거나 호차 선택 메뉴로 옮기면{' '}
-          <strong>실정원({plan.effectiveCapacityPerBus}석) 초과 여부와 모든 정류장 탑승 시각</strong>이 즉시 재계산됩니다.
-        </span>
-        <span className="font-semibold tabular-nums text-slate-800">
-          목표 도착 {config.targetArrivalTime} · 혼잡 {config.trafficFactor.toFixed(1)}x · 승차대기 {config.dwellMinutesPerStop}분
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span>
+            <strong>[{sessionLabel}]</strong> 정류장을 드래그해 호차·순서를 조정하면{' '}
+            <strong>실정원 초과 여부와 {isDismissal ? '하차' : '탑승'} 시각</strong>이 즉시 재계산됩니다.
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            disabled={!canUndo}
+            onClick={onUndo}
+            data-testid="undo-btn"
+            title="실행 취소 (Ctrl/Cmd+Z)"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+          >
+            <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>되돌리기</span>
+          </button>
+          <button
+            type="button"
+            disabled={!canRedo}
+            onClick={onRedo}
+            data-testid="redo-btn"
+            title="다시 실행 (Ctrl/Cmd+Shift+Z)"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+          >
+            <Redo2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>다시실행</span>
+          </button>
+          {candidatePlans.length > 1 && (
+            <button
+              type="button"
+              onClick={() => setShowCompareTable((v) => !v)}
+              data-testid="toggle-compare-plans-btn"
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition ${
+                showCompareTable
+                  ? 'border-blue-500 bg-blue-600 text-white'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>1안 vs 2안 비교</span>
+            </button>
+          )}
+        </div>
       </div>
+
+      {/* Stage 2 폴백 투명성 배너 */}
+      {plan.fallbackNotice && (
+        <div className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
+          <span>{plan.fallbackNotice}</span>
+        </div>
+      )}
+
+      {/* 1안 vs 2안 KPI 비교 테이블 */}
+      {showCompareTable && candidatePlans.length > 1 && (
+        <div
+          className="overflow-x-auto rounded-2xl border border-blue-200 bg-white p-3.5 shadow-xs"
+          data-testid="plan-comparison-table"
+        >
+          <h3 className="mb-2 text-xs font-bold text-slate-900">
+            후보안 정량 지표 비교 (클릭하여 즉시 전환)
+          </h3>
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                <th scope="col" className="px-3 py-2 font-semibold">후보안</th>
+                <th scope="col" className="px-3 py-2 text-center font-semibold">최장 탑승</th>
+                <th scope="col" className="px-3 py-2 text-center font-semibold">평균 탑승</th>
+                <th scope="col" className="px-3 py-2 text-center font-semibold">최소 잔여석</th>
+                <th scope="col" className="px-3 py-2 text-center font-semibold">탑승률 편차(낮을수록 균형)</th>
+                <th scope="col" className="px-3 py-2 text-center font-semibold">초과/경고</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {metricsList.map((m, idx) => {
+                const selected = idx === activePlanIndex;
+                return (
+                  <tr
+                    key={m.planId}
+                    onClick={() => onSelectPlan(idx)}
+                    className={`cursor-pointer transition ${
+                      selected ? 'bg-blue-50/70 font-semibold' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <td className="px-3 py-2 text-slate-900">
+                      {selected && (
+                        <span className="mr-1.5 rounded bg-blue-600 px-1.5 py-0.5 text-[10px] text-white">
+                          선택됨
+                        </span>
+                      )}
+                      {m.planName}
+                    </td>
+                    <td className="px-3 py-2 text-center tabular-nums">{m.maxRideMinutes}분</td>
+                    <td className="px-3 py-2 text-center tabular-nums">{m.avgRideMinutes}분</td>
+                    <td className="px-3 py-2 text-center tabular-nums">{m.minRemainingSeats}석</td>
+                    <td className="px-3 py-2 text-center tabular-nums">{m.loadStdDev}%p</td>
+                    <td className="px-3 py-2 text-center tabular-nums">
+                      {m.overCapacityCount === 0 && m.longRideCount === 0 ? (
+                        <span className="text-emerald-700">정상</span>
+                      ) : (
+                        <span className="text-rose-700">
+                          초과 {m.overCapacityCount} / 장시간 {m.longRideCount}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {/* 호차별 카드 그리드 */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
@@ -91,6 +228,7 @@ export function BusAllocationBoardTab({
             Math.round((bus.totalRiders / Math.max(1, bus.effectiveCapacity)) * 100)
           );
           const isDropActive = dragOverBus === bus.busNumber;
+          const mapsDirectionsUrl = buildBusGoogleMapsDirectionsUrl(bus, config);
 
           return (
             <article
@@ -120,38 +258,65 @@ export function BusAllocationBoardTab({
                     : 'border-slate-100 bg-slate-50/70'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span
-                      className={`inline-flex h-7 w-7 items-center justify-center rounded-lg text-xs font-bold text-white ${
+                      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-bold text-white ${
                         bus.isOverCapacity ? 'bg-rose-600' : 'bg-slate-900'
                       }`}
                     >
                       <Bus className="h-4 w-4" aria-hidden="true" />
                     </span>
                     <div>
-                      <h3 className="text-sm font-bold text-slate-900">{bus.busLabel}</h3>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h3 className="text-sm font-bold text-slate-900">{bus.busLabel}</h3>
+                        <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                          {bus.seatCapacity}인승
+                        </span>
+                        {bus.plateNumber && (
+                          <span className="text-[10px] font-medium text-slate-500">
+                            {bus.plateNumber}
+                          </span>
+                        )}
+                      </div>
                       <p className="text-[11px] tabular-nums text-slate-500">
-                        첫 탑승 <strong className="text-slate-800">{bus.firstBoardingTime}</strong>{' '}
-                        → 도착 <strong className="text-slate-800">{bus.schoolArrivalTime}</strong>
+                        {isDismissal ? '학교 출발' : '첫 탑승'}{' '}
+                        <strong className="text-slate-800">{bus.firstBoardingTime}</strong> →{' '}
+                        {isDismissal ? '최종 하차' : '학교 도착'}{' '}
+                        <strong className="text-slate-800">{bus.schoolArrivalTime}</strong>
                       </p>
                     </div>
                   </div>
 
                   <div className="flex flex-wrap items-center justify-end gap-1.5">
-                    {bus.longRideWarning && (
+                    {mapsDirectionsUrl && (
+                      <a
+                        href={mapsDirectionsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid={`bus-${bus.busNumber}-maps-route-link`}
+                        className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-blue-700 transition hover:border-blue-400 hover:bg-blue-50"
+                        title="Google Maps에서 이 호차의 전체 경유지 도로 경로를 바로 확인합니다"
+                      >
+                        <Map className="h-3 w-3" aria-hidden="true" />
+                        <span>경로 지도</span>
+                        <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+                      </a>
+                    )}
+                    {bus.longRideWarning ? (
                       <span
                         data-testid={`bus-${bus.busNumber}-long-ride-warning`}
-                        className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900"
+                        className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900"
                       >
                         <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-                        {bus.totalRideMinutes}분 (45분 초과)
+                        {bus.totalRideMinutes}분 ({config.maxRideMinutes}분 초과)
                       </span>
-                    )}
-                    {!bus.longRideWarning && bus.stops.length > 0 && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-slate-700">
-                        <Clock className="h-3 w-3" aria-hidden="true" />총 {bus.totalRideMinutes}분
-                      </span>
+                    ) : (
+                      bus.stops.length > 0 && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-slate-700">
+                          <Clock className="h-3 w-3" aria-hidden="true" />총 {bus.totalRideMinutes}분
+                        </span>
+                      )
                     )}
                     <span
                       data-testid={`bus-${bus.busNumber}-capacity-badge`}
@@ -194,7 +359,7 @@ export function BusAllocationBoardTab({
                     ) : (
                       <span className="inline-flex items-center gap-1 text-emerald-700">
                         <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                        잔여 좌석 {bus.remainingSeats}석 (안전도우미 {config.escortSeats}석 확보)
+                        잔여 좌석 {bus.remainingSeats}석 (동승 {bus.escortSeats}석 확보)
                       </span>
                     )}
                     <span className="tabular-nums text-slate-500">{bus.stops.length}개 정류장</span>
@@ -202,8 +367,27 @@ export function BusAllocationBoardTab({
                 </div>
               </div>
 
+              {/* SVG 가로 노선 타임라인 */}
+              {bus.stops.length > 0 && (
+                <div className="px-3.5 pt-3">
+                  <BusRouteSvgTimeline bus={bus} schoolName={config.schoolName} />
+                </div>
+              )}
+
               {/* 타임라인 정류장 칩 리스트 */}
               <div className="flex-1 space-y-2 p-3.5">
+                {isDismissal && (
+                  <div className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs">
+                    <span className="flex items-center gap-1.5 font-bold text-amber-950">
+                      <School className="h-4 w-4 text-amber-700" aria-hidden="true" />
+                      {config.schoolName} 출발 ({sessionLabel})
+                    </span>
+                    <span className="font-bold tabular-nums text-amber-950">
+                      {bus.firstBoardingTime}
+                    </span>
+                  </div>
+                )}
+
                 {bus.stops.length === 0 ? (
                   <div className="flex h-28 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 text-xs text-slate-400">
                     여기로 정류장 카드를 드래그하여 배정하세요
@@ -240,7 +424,7 @@ export function BusAllocationBoardTab({
                           {stop.boardingTime}
                         </span>
                         <span className="text-[10px] tabular-nums text-slate-300">
-                          출발 {stop.departureTime}
+                          {isDismissal ? '하차후' : '출발'} {stop.departureTime}
                         </span>
                       </div>
 
@@ -258,11 +442,9 @@ export function BusAllocationBoardTab({
                           <span>{stop.areaHint}</span>
                           <span className="inline-flex items-center gap-0.5 tabular-nums text-slate-600">
                             <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                            다음 구간 {stop.adjustedLegMinutes}분
+                            {isDismissal ? '이동' : '다음 구간'} {stop.adjustedLegMinutes}분
                             {config.trafficFactor !== 1 && (
-                              <span className="text-slate-400">
-                                (기본 {stop.baseLegMinutes}분)
-                              </span>
+                              <span className="text-slate-400">(기본 {stop.baseLegMinutes}분)</span>
                             )}
                           </span>
                         </div>
@@ -307,16 +489,17 @@ export function BusAllocationBoardTab({
                   ))
                 )}
 
-                {/* 학교 최종 도착 푸터 */}
-                <div className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs">
-                  <span className="flex items-center gap-1.5 font-bold text-amber-950">
-                    <School className="h-4 w-4 text-amber-700" aria-hidden="true" />
-                    {config.schoolName} 최종 도착
-                  </span>
-                  <span className="font-bold tabular-nums text-amber-950">
-                    {bus.schoolArrivalTime}
-                  </span>
-                </div>
+                {!isDismissal && (
+                  <div className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs">
+                    <span className="flex items-center gap-1.5 font-bold text-amber-950">
+                      <School className="h-4 w-4 text-amber-700" aria-hidden="true" />
+                      {config.schoolName} 최종 도착
+                    </span>
+                    <span className="font-bold tabular-nums text-amber-950">
+                      {bus.schoolArrivalTime}
+                    </span>
+                  </div>
+                )}
               </div>
             </article>
           );
@@ -346,11 +529,7 @@ export function BusAllocationBoardTab({
       )}
 
       {/* 공식 Google Maps 출처 귀속 블록 */}
-      <MapsAttributionBlock
-        placeCitations={citations}
-        compact
-        fromCache={mapsFromCache}
-      />
+      <MapsAttributionBlock placeCitations={citations} compact fromCache={mapsFromCache} />
     </div>
   );
 }

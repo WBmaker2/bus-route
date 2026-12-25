@@ -1,16 +1,18 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { BusConfig, LocalRiderMap, MapsSnapshot, StopInput } from '../../types/busRoute';
+import Papa from 'papaparse';
+import type {
+  BusConfig,
+  LocalRiderMap,
+  MapsSnapshot,
+  RouteSessionKey,
+  RouteSessionState,
+  SavedRoutePreset,
+  StopInput,
+  WorkspaceBackupPayload,
+} from '../../types/busRoute';
 
 const DB_NAME = 'bus-route-planner-db';
 const DB_VERSION = 1;
-
-interface SavedRoutePreset {
-  id: string;
-  name: string;
-  savedAt: string;
-  config: BusConfig;
-  stops: StopInput[];
-}
 
 interface BusRouteDBSchema extends DBSchema {
   mapsSnapshots: {
@@ -32,7 +34,8 @@ interface BusRouteDBSchema extends DBSchema {
 }
 
 const API_KEY_STORAGE = 'bus_route_gemini_api_key';
-const DRAFT_STATE_STORAGE = 'bus_route_workspace_draft_v1';
+const DRAFT_STATE_V1_STORAGE = 'bus_route_workspace_draft_v1';
+const DRAFT_STATE_V2_STORAGE = 'bus_route_workspace_draft_v2';
 
 let dbPromise: Promise<IDBPDatabase<BusRouteDBSchema>> | null = null;
 
@@ -133,7 +136,14 @@ export async function saveUserPreset(preset: SavedRoutePreset): Promise<void> {
 export async function listUserPresets(): Promise<SavedRoutePreset[]> {
   const db = await getDb();
   if (!db) return [];
-  return db.getAll('savedPresets');
+  const all = await db.getAll('savedPresets');
+  return all.sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+}
+
+export async function deleteUserPreset(id: string): Promise<void> {
+  const db = await getDb();
+  if (!db) return;
+  await db.delete('savedPresets', id);
 }
 
 export function loadSavedApiKey(): string {
@@ -157,22 +167,209 @@ export function saveApiKey(apiKey: string): void {
   }
 }
 
-export function loadWorkspaceDraft(): { config: BusConfig; stops: StopInput[] } | null {
+export type PersistedSessionDraft = Pick<
+  RouteSessionState,
+  'key' | 'label' | 'direction' | 'anchorTime' | 'stops' | 'legOverrides'
+>;
+
+export interface WorkspaceDraftV2 {
+  config: BusConfig;
+  sessions: Record<RouteSessionKey, PersistedSessionDraft>;
+}
+
+/**
+ * 워크스페이스 초안 로드 (v2 우선, 기존 v1이 있으면 자동 마이그레이션)
+ */
+export function loadWorkspaceDraftV2(): WorkspaceDraftV2 | null {
   try {
-    const raw = localStorage.getItem(DRAFT_STATE_STORAGE);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { config?: BusConfig; stops?: StopInput[] };
-    if (!parsed.config || !Array.isArray(parsed.stops)) return null;
-    return { config: parsed.config, stops: parsed.stops };
+    const rawV2 = localStorage.getItem(DRAFT_STATE_V2_STORAGE);
+    if (rawV2) {
+      const parsed = JSON.parse(rawV2) as Partial<WorkspaceDraftV2>;
+      if (parsed.config && parsed.sessions?.commute) {
+        return parsed as WorkspaceDraftV2;
+      }
+    }
+
+    // 기존 v1 초안 호환 마이그레이션
+    const rawV1 = localStorage.getItem(DRAFT_STATE_V1_STORAGE);
+    if (rawV1) {
+      const parsedV1 = JSON.parse(rawV1) as { config?: BusConfig; stops?: StopInput[] };
+      if (parsedV1.config && Array.isArray(parsedV1.stops)) {
+        return {
+          config: parsedV1.config,
+          sessions: buildDefaultSessionsFromCommute(parsedV1.config, parsedV1.stops),
+        };
+      }
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
-export function saveWorkspaceDraft(config: BusConfig, stops: StopInput[]): void {
+export function saveWorkspaceDraftV2(draft: WorkspaceDraftV2): void {
   try {
-    localStorage.setItem(DRAFT_STATE_STORAGE, JSON.stringify({ config, stops }));
+    localStorage.setItem(DRAFT_STATE_V2_STORAGE, JSON.stringify(draft));
   } catch {
     // ignore
   }
+}
+
+/**
+ * 등교 정류장을 기반으로 등교 / 하교 1차 / 하교 2차 3개 독립 세션 초기값 생성
+ */
+export function buildDefaultSessionsFromCommute(
+  config: BusConfig,
+  commuteStops: StopInput[]
+): Record<RouteSessionKey, PersistedSessionDraft> {
+  const reversedForDismissal1: StopInput[] = [...commuteStops]
+    .reverse()
+    .map((s) => ({
+      ...s,
+      riderCount: Math.max(1, Math.round(s.riderCount * 0.55)),
+    }));
+  const reversedForDismissal2: StopInput[] = [...commuteStops]
+    .reverse()
+    .map((s) => ({
+      ...s,
+      riderCount: Math.max(1, s.riderCount - Math.max(1, Math.round(s.riderCount * 0.55))),
+    }));
+
+  return {
+    commute: {
+      key: 'commute',
+      label: '등교',
+      direction: 'to_school',
+      anchorTime: config.targetArrivalTime || '08:30',
+      stops: commuteStops,
+      legOverrides: {},
+    },
+    dismissal1: {
+      key: 'dismissal1',
+      label: '하교 1차 (저학년)',
+      direction: 'from_school',
+      anchorTime: '13:40',
+      stops: reversedForDismissal1,
+      legOverrides: {},
+    },
+    dismissal2: {
+      key: 'dismissal2',
+      label: '하교 2차 (고학년/방과후)',
+      direction: 'from_school',
+      anchorTime: '15:20',
+      stops: reversedForDismissal2,
+      legOverrides: {},
+    },
+  };
+}
+
+/**
+ * 전체 워크스페이스 JSON 백업 직렬화 (담당자 인수인계 및 PC 이동용)
+ */
+export function buildWorkspaceBackupJson(params: {
+  config: BusConfig;
+  sessions: Record<RouteSessionKey, PersistedSessionDraft>;
+  localRiderMap: LocalRiderMap;
+  includeLocalRiders: boolean;
+}): string {
+  const payload: WorkspaceBackupPayload = {
+    version: 2,
+    exportedAt: new Date().toISOString(),
+    includesLocalRiders: params.includeLocalRiders,
+    config: params.config,
+    sessions: params.sessions,
+    ...(params.includeLocalRiders ? { localRiderMap: params.localRiderMap } : {}),
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+/**
+ * JSON 백업 파일 복원 파싱
+ */
+export function parseWorkspaceBackupJson(rawJson: string): WorkspaceBackupPayload {
+  const parsed = JSON.parse(rawJson) as Partial<WorkspaceBackupPayload>;
+  if (parsed.version !== 2 || !parsed.config || !parsed.sessions?.commute) {
+    throw new Error('올바른 BusRoute 백업 JSON 파일(v2)이 아닙니다.');
+  }
+  return parsed as WorkspaceBackupPayload;
+}
+
+/**
+ * 엑셀/구글시트 복사 붙여넣기(TSV) 또는 CSV 텍스트에서 정류장 목록 일괄 파싱
+ * 지원 순서/헤더: 정류장명, 탑승인원, 학교소요(분), 위치참고, 승차메모, 영문명
+ */
+export function parseBulkStopsFromText(rawText: string): StopInput[] {
+  const trimmed = rawText.trim();
+  if (!trimmed) return [];
+
+  const delimiter = trimmed.includes('\t') ? '\t' : ',';
+  const parsed = Papa.parse<string[]>(trimmed, {
+    delimiter,
+    skipEmptyLines: true,
+  });
+
+  const rows = parsed.data;
+  if (rows.length === 0) return [];
+
+  // 첫 행이 헤더인지 자동 판별
+  const firstRowJoined = rows[0].join(' ').toLowerCase();
+  const hasHeader =
+    firstRowJoined.includes('정류장') ||
+    firstRowJoined.includes('인원') ||
+    firstRowJoined.includes('stop') ||
+    firstRowJoined.includes('rider');
+
+  const dataRows = hasHeader ? rows.slice(1) : rows;
+  const baseTs = Date.now();
+  const stops: StopInput[] = [];
+
+  dataRows.forEach((cols, idx) => {
+    const clean = cols.map((c) => String(c ?? '').trim());
+    const name = clean[0];
+    if (!name) return;
+
+    // 2번째 열이 숫자면 인원수, 문자면 위치힌트로 유연 처리
+    const col1Num = Number(clean[1]?.replace(/[^\d]/g, ''));
+    const col2Num = Number(clean[2]?.replace(/[^\d]/g, ''));
+    const col3Num = Number(clean[3]?.replace(/[^\d]/g, ''));
+
+    let riderCount = 8;
+    let estimatedMinutesToSchool = 12;
+    let areaHint = '주요 정류장';
+    let boardingNote = '안전 대기선 정차';
+    let nameEn = name;
+
+    if (clean[1] && Number.isFinite(col1Num) && col1Num > 0 && /^\d+\s*명?$/.test(clean[1])) {
+      // 패턴 A: 정류장명 | 인원 | 학교소요(분) | 위치참고 | 승차메모 | 영문명
+      riderCount = Math.min(45, col1Num);
+      if (Number.isFinite(col2Num) && col2Num >= 2 && col2Num <= 90) {
+        estimatedMinutesToSchool = col2Num;
+      }
+      if (clean[3]) areaHint = clean[3];
+      if (clean[4]) boardingNote = clean[4];
+      if (clean[5]) nameEn = clean[5];
+    } else {
+      // 패턴 B: 정류장명 | 위치참고 | 인원 | 학교소요(분) | 승차메모
+      if (clean[1]) areaHint = clean[1];
+      if (Number.isFinite(col2Num) && col2Num > 0) riderCount = Math.min(45, col2Num);
+      if (Number.isFinite(col3Num) && col3Num >= 2 && col3Num <= 90) {
+        estimatedMinutesToSchool = col3Num;
+      }
+      if (clean[4]) boardingNote = clean[4];
+    }
+
+    stops.push({
+      id: `bulk-stop-${baseTs}-${idx + 1}`,
+      name,
+      nameEn,
+      areaHint,
+      areaHintEn: areaHint,
+      riderCount,
+      estimatedMinutesToSchool,
+      legMinutesFromPrev: 5,
+      boardingNote,
+    });
+  });
+
+  return stops;
 }
