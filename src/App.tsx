@@ -33,6 +33,7 @@ import { BulkStopImportModal } from './components/BulkStopImportModal';
 import { ParentQrShareModal } from './components/ParentQrShareModal';
 import { ParentReadOnlyView } from './components/ParentReadOnlyView';
 import { SeatMapModal } from './components/SeatMapModal';
+import { ApiKeyModal } from './components/ApiKeyModal';
 import { BusAllocationBoardTab } from './components/tabs/BusAllocationBoardTab';
 import { StopVerificationTab } from './components/tabs/StopVerificationTab';
 import { NoticeAndChecklistTab } from './components/tabs/NoticeAndChecklistTab';
@@ -77,7 +78,7 @@ function BusRouteWorkspace() {
   const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
   const [isQrModalOpen, setIsQrModalOpen] = useState(false);
   const [isSeatMapOpen, setIsSeatMapOpen] = useState(false);
-  const [showApiKeyInput, setShowApiKeyInput] = useState(false);
+  const [isApiKeyModalOpen, setIsApiKeyModalOpen] = useState(false);
   const [showPresetTools, setShowPresetTools] = useState(false);
   const [showAddSessionBar, setShowAddSessionBar] = useState(false);
 
@@ -224,25 +225,40 @@ function BusRouteWorkspace() {
               <span>저장·백업</span>
             </button>
 
-            {/* API Key Toggle */}
+            {/* API Key Overlay Popup Button */}
             <button
               type="button"
-              onClick={() => setShowApiKeyInput((v) => !v)}
+              onClick={() => setIsApiKeyModalOpen(true)}
+              data-testid="open-api-key-modal-btn"
               className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
                 planner.apiKey
-                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                  ? planner.doNotSaveApiKey
+                    ? 'border-amber-400/50 bg-amber-400/15 text-amber-200 hover:bg-amber-400/25'
+                    : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
                   : 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
               }`}
             >
               <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{planner.apiKey ? 'API 키 연결됨' : 'Gemini API 키'}</span>
+              <span>
+                {planner.apiKey
+                  ? planner.doNotSaveApiKey
+                    ? 'API 키 (임시)'
+                    : 'API 키 연결됨'
+                  : 'Gemini API 키'}
+              </span>
             </button>
 
             {/* Run 3-Stage AI Pipeline */}
             <button
               type="button"
               disabled={isRunningPipeline}
-              onClick={() => planner.runFullAllocationPipeline(false)}
+              onClick={() => {
+                if (!planner.apiKey.trim()) {
+                  setIsApiKeyModalOpen(true);
+                  return;
+                }
+                void planner.runFullAllocationPipeline(false);
+              }}
               className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-4 py-2 text-xs font-extrabold text-slate-950 transition hover:bg-amber-300 disabled:opacity-50"
             >
               <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
@@ -453,48 +469,6 @@ function BusRouteWorkspace() {
           </div>
         )}
 
-        {/* API Key Bar + Key Connection Test */}
-        {showApiKeyInput && (
-          <div className="border-t border-slate-800 bg-slate-950/90 px-4 py-3 sm:px-6">
-            <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 text-xs">
-              <div className="flex flex-1 flex-wrap items-center gap-2">
-                <label htmlFor="gemini-api-key-input" className="font-semibold text-slate-200">
-                  Google AI Studio API Key (<code>gemini-3.5-flash-lite</code>):
-                </label>
-                <input
-                  id="gemini-api-key-input"
-                  type="password"
-                  placeholder="AIza..."
-                  value={planner.apiKey}
-                  onChange={(e) => planner.setApiKey(e.target.value)}
-                  className="w-72 max-w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  disabled={planner.apiKeyTestResult.status === 'testing'}
-                  onClick={planner.runApiKeyTest}
-                  className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-1.5 font-semibold text-slate-100 hover:bg-slate-700 disabled:opacity-50"
-                >
-                  {planner.apiKeyTestResult.status === 'testing' ? '테스트 중...' : '연결 테스트'}
-                </button>
-                {planner.apiKeyTestResult.message && (
-                  <span
-                    className={`rounded-md px-2 py-1 text-[11px] font-semibold ${
-                      planner.apiKeyTestResult.status === 'ok'
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'bg-rose-500/20 text-rose-300'
-                    }`}
-                  >
-                    {planner.apiKeyTestResult.message}
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-400">
-                키는 브라우저 <code>localStorage</code>에만 저장됩니다. 학생 실명·차량번호·기사/도우미 성명은 API로 절대 전송되지 않습니다.
-              </p>
-            </div>
-          </div>
-        )}
       </header>
 
       {/* Main Content */}
@@ -718,6 +692,18 @@ function BusRouteWorkspace() {
       </main>
 
       {/* Modals */}
+      <ApiKeyModal
+        isOpen={isApiKeyModalOpen}
+        onClose={() => setIsApiKeyModalOpen(false)}
+        apiKey={planner.apiKey}
+        doNotSaveApiKey={planner.doNotSaveApiKey}
+        testResult={planner.apiKeyTestResult}
+        onChangeApiKey={planner.setApiKey}
+        onToggleDoNotSave={planner.setDoNotSaveApiKey}
+        onRunTest={planner.runApiKeyTest}
+        onClearKey={planner.clearApiKey}
+      />
+
       <LocalRiderModal
         isOpen={isRiderModalOpen}
         onClose={() => setIsRiderModalOpen(false)}

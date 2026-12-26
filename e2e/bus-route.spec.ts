@@ -17,6 +17,37 @@ test.describe('BusRoute v3 핵심 워크플로우 E2E 검증', () => {
     await page.goto('/');
     await expect(page).toHaveTitle(/BusRoute/);
 
+    // 0. API 키 오버레이 팝업, 발급 링크, 테스트 버튼, 공용 PC 미저장 체크박스 검증
+    await page.getByTestId('open-api-key-modal-btn').click();
+    await expect(page.getByTestId('api-key-modal')).toBeVisible();
+    await expect(page.getByTestId('api-key-create-link')).toHaveAttribute(
+      'href',
+      'https://aistudio.google.com/apikey'
+    );
+    await expect(page.getByTestId('api-key-test-btn')).toBeDisabled();
+
+    await page.getByTestId('api-key-modal-input').fill('AIzaTestKey1234567890');
+    await expect(page.getByTestId('api-key-test-btn')).toBeEnabled();
+    const storedBefore = await page.evaluate(() =>
+      localStorage.getItem('bus_route_gemini_api_key')
+    );
+    expect(storedBefore).toBe('AIzaTestKey1234567890');
+
+    // 공용 PC 저장 안 함 체크 시 localStorage에서 즉시 삭제 확인
+    await page.getByTestId('shared-pc-no-save-checkbox').check();
+    const storedAfter = await page.evaluate(() =>
+      localStorage.getItem('bus_route_gemini_api_key')
+    );
+    expect(storedAfter).toBeNull();
+
+    await page.getByTestId('api-key-modal-close-btn').click();
+    await expect(page.getByTestId('open-api-key-modal-btn')).toContainText('API 키 (임시)');
+
+    // 다시 열어 키 지우기
+    await page.getByTestId('open-api-key-modal-btn').click();
+    await page.getByTestId('api-key-clear-btn').click();
+    await page.getByTestId('api-key-modal-close-btn').click();
+
     // 1. 3대 호차 카드, SVG 노선 타임라인, Google Maps 다중 경유지 경로 링크 확인
     await expect(page.getByTestId('bus-card-1')).toBeVisible();
     await expect(page.getByTestId('bus-svg-timeline-1')).toBeVisible();

@@ -136,6 +136,7 @@ export function useBusRoutePlanner() {
   }, [savedDraft, initialConfig]);
 
   const [apiKey, setApiKeyState] = useState<string>(() => loadSavedApiKey());
+  const [doNotSaveApiKey, setDoNotSaveApiKeyState] = useState<boolean>(false);
   const [apiKeyTestResult, setApiKeyTestResult] = useState<{
     status: 'idle' | 'testing' | 'ok' | 'error';
     message?: string;
@@ -350,9 +351,35 @@ export function useBusRoutePlanner() {
     }
   }, [effectiveConfig, activePlan, activeSession.label, isNoticeCustomEdited]);
 
-  const setApiKey = useCallback((key: string) => {
-    setApiKeyState(key);
-    saveApiKey(key);
+  const setApiKey = useCallback(
+    (key: string) => {
+      setApiKeyState(key);
+      if (doNotSaveApiKey) {
+        saveApiKey('');
+      } else {
+        saveApiKey(key);
+      }
+      setApiKeyTestResult({ status: 'idle' });
+    },
+    [doNotSaveApiKey]
+  );
+
+  const setDoNotSaveApiKey = useCallback(
+    (doNotSave: boolean) => {
+      setDoNotSaveApiKeyState(doNotSave);
+      if (doNotSave) {
+        // 공용 PC 체크 즉시 브라우저 저장소에서 기존 API 키 완전 삭제
+        saveApiKey('');
+      } else {
+        saveApiKey(apiKey);
+      }
+    },
+    [apiKey]
+  );
+
+  const clearApiKey = useCallback(() => {
+    setApiKeyState('');
+    saveApiKey('');
     setApiKeyTestResult({ status: 'idle' });
   }, []);
 
@@ -1178,6 +1205,9 @@ export function useBusRoutePlanner() {
   return {
     apiKey,
     setApiKey,
+    doNotSaveApiKey,
+    setDoNotSaveApiKey,
+    clearApiKey,
     apiKeyTestResult,
     runApiKeyTest,
     selectedPresetId,
